@@ -2444,6 +2444,7 @@
     if (e.code === 'Escape' && !settingsUI.classList.contains('hidden')) { closeSettings(); return; }
     if (state !== 'playing') return;
     if (e.code === 'Space') { jumpPressed = true; e.preventDefault(); }
+    if (e.code === 'KeyE') e.preventDefault();
     if (e.code === 'KeyR') startReload();
     if (e.code === 'KeyG') playerNade();
     if (e.code === 'KeyF') playerItem();
@@ -2473,6 +2474,8 @@
   addEventListener('contextmenu', (e) => e.preventDefault());
   addEventListener('pointermove', (e) => {
     if (e.pointerType !== 'mouse' || state !== 'playing' || touchMode) return;
+    // si el navegador se 'come' el clic (pasa al apretar teclas a la vez), lo recuperamos acá
+    if (performance.now() - lastTouchT > 1500) syncButtons(e);
     if ((locked || e.buttons) && Math.abs(e.movementX) < 250 && Math.abs(e.movementY) < 250) {
       const s = SENS * cfg.sens * (aimDown && curDef().zoom ? 0.4 : aimDown ? 0.75 : 1);
       P.yaw += e.movementX * s; P.pitch = clamp(P.pitch + e.movementY * s, -1.45, 1.45);
@@ -2687,7 +2690,9 @@
     }
     // disparo
     const def = curDef();
-    let firing = mouseDown;
+    // en la compu: clic izquierdo o la tecla E (sirve si el touchpad de la notebook
+    // se apaga mientras apretás WASD)
+    let firing = mouseDown || (!touchMode && !!keys.KeyE);
     if (touchMode) {
       const onTarget = enemyInSights(def.range * 0.8);
       hud.cross.classList.toggle('on', onTarget);
