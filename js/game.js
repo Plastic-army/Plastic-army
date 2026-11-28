@@ -638,20 +638,21 @@
     jardin: { id: 'jardin', name: 'Jardín', built: true, meshes: [], colliders: [] },
     plaza: { id: 'plaza', name: 'Plaza', players: 50, drop: 12, built: false, meshes: [], colliders: [], nav: null },
     casa: { id: 'casa', name: 'Casa', players: 50, drop: 12, built: false, meshes: [], colliders: [], nav: null },
-    barrio: { id: 'barrio', name: 'Barrio', players: 50, drop: 12, built: false, meshes: [], colliders: [], nav: null }
+    barrio: { id: 'barrio', name: 'Barrio', players: 50, drop: 12, built: false, meshes: [], colliders: [], nav: null },
+    cubos: { id: 'cubos', name: 'Cubos', built: false, meshes: [], colliders: [], nav: null, noNav: true }
   };
   let curMap = MAPS.jardin;
   function setMap(id) {
     const m = MAPS[id];
     if (!m.built) {
       colliders = m.colliders; colGrid = null; statics.length = 0;
-      ({ plaza: buildPlaza, casa: buildCasa, barrio: buildBarrio })[id]();
+      ({ plaza: buildPlaza, casa: buildCasa, barrio: buildBarrio, cubos: buildCubos })[id]();
       mergeStatics();
 
       statics.forEach((s) => s.freezeWorldMatrix());
       m.meshes = statics.slice(); statics.length = 0;
       m.grid = colGrid = buildColGrid(m.colliders);
-      m.nav = buildNav(m.bounds);
+      if (!m.noNav) m.nav = buildNav(m.bounds); // (en Cubos no hay bots)
       m.built = true;
     }
     for (const k in MAPS) if (MAPS[k] !== m) MAPS[k].meshes.forEach((s) => s.setEnabled(false));
@@ -1239,6 +1240,60 @@
     }
   }
 
+  // --- CUBOS (PvP online): zona plana con cubos de juguete por todos lados ---
+  // Se arma siempre igual (números al azar con semilla fija), así los 3 jugadores ven el mismo mapa.
+  const CUBOS_S = 38;
+  function buildCubos() {
+    const S = CUBOS_S;
+    MAPS.cubos.bounds = [-S, -S, S, S, 1.25];
+    let seed = 20261128;
+    const rnd = () => { seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+    const rr = (a, b) => a + rnd() * (b - a);
+    // pasto afuera y una alfombra de juegos a cuadros adentro
+    const ground = BABYLON.MeshBuilder.CreateGround('cGround', { width: 700, height: 700 }, scene);
+    ground.material = grassMaterial('cGrass', 50); finishStatic(ground, false);
+    addCollider(-S - 6, -1, -S - 6, S + 6, 0, S + 6);
+    const matTex = new BABYLON.StandardMaterial('cMat', scene);
+    matTex.diffuseTexture = textTexture(256, 256, (c, w, h) => {
+      const cols = ['#fff3c4', '#d7f0ff', '#ffe0ec', '#dcf7d4'];
+      for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) { c.fillStyle = cols[(i + j * 2) % 4]; c.fillRect(i * 64, j * 64, 64, 64); }
+      c.strokeStyle = 'rgba(0,0,0,.08)'; c.lineWidth = 3;
+      for (let i = 0; i <= 4; i++) { c.beginPath(); c.moveTo(i * 64, 0); c.lineTo(i * 64, h); c.stroke(); c.beginPath(); c.moveTo(0, i * 64); c.lineTo(w, i * 64); c.stroke(); }
+    });
+    matTex.diffuseTexture.uScale = matTex.diffuseTexture.vScale = S / 8; matTex.specularColor = new C3(0.05, 0.05, 0.05);
+    box('cFloor', 2 * S, 0.06, 2 * S, 0, -0.04, 0, matTex, { collide: false, shadow: false });
+    // borde: paredes bajas de bloques para no salirse
+    const rim = ['#3a86ff', '#ef233c', '#ffbe0b', '#2fb344'];
+    for (let k = 0; k < 4; k++) {
+      const along = k < 2, sgn = k % 2 ? 1 : -1;
+      for (let i = 0; i < 8; i++) {
+        const a = -S + (i + 0.5) * (2 * S / 8), len = 2 * S / 8;
+        if (along) box('cRim', len, 3, 1.2, a, 0, sgn * (S + 0.6), rim[(i + k) % 4], { shadow: false });
+        else box('cRim', 1.2, 3, len, sgn * (S + 0.6), 0, a, rim[(i + k + 1) % 4], { shadow: false });
+      }
+    }
+    addCollider(-S - 2, 0, -S - 2, S + 2, 30, -S); addCollider(-S - 2, 0, S, S + 2, 30, S + 2);
+    addCollider(-S - 2, 0, -S - 2, -S, 30, S + 2); addCollider(S, 0, -S - 2, S + 2, 30, S + 2);
+    // cubos: en una grilla de celdas, cada una con algo distinto (o vacía para correr)
+    const COLS = ['#3a86ff', '#ef233c', '#ffbe0b', '#2fb344', '#8338ec', '#ff70a6', '#fb5607', '#06d6a0'];
+    const col = () => COLS[(rnd() * COLS.length) | 0];
+    const cube = (s, x, y, z) => box('cube', s, s, s, x, y, z, col());
+    const CELL = 7.5, N = Math.floor((2 * S - 4) / CELL);
+    for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) {
+      const cx = -S + 2 + (i + 0.5) * CELL + rr(-1.2, 1.2), cz = -S + 2 + (j + 0.5) * CELL + rr(-1.2, 1.2);
+      const r = rnd();
+      if (r < 0.22 || Math.hypot(cx, cz) < 6) continue; // espacio libre (y lugar para la torre del medio)
+      if (r < 0.45) cube(rr(1.6, 2.6), cx, 0, cz); // cubo para cubrirse
+      else if (r < 0.62) { cube(2.4, cx, 0, cz); cube(1.2, cx + 1.8, 0, cz + rr(-0.6, 0.6)); } // cubo con escalón para subirse
+      else if (r < 0.75) { cube(2.4, cx, 0, cz); cube(1.6, cx + rr(-0.3, 0.3), 2.4, cz + rr(-0.3, 0.3)); } // dos apilados
+      else if (r < 0.86) { cube(1.2, cx - 0.7, 0, cz); cube(1.2, cx + 0.7, 0, cz + rr(-0.4, 0.4)); } // cubitos bajos (se saltan)
+      else { const alongX = rnd() < 0.5; for (let k = -1; k <= 1; k++) cube(1.8, cx + (alongX ? k * 1.8 : 0), 0, cz + (alongX ? 0 : k * 1.8)); } // pared de 3 cubos
+    }
+    // torre en el medio
+    cube(3.2, 0, 0, 0); cube(2.2, 0, 3.2, 0); cube(1.2, 2.2, 0, 0); cube(1.2, -2.2, 0, 0);
+    MAPS.cubos.fog = [90, 260];
+  }
+
   // ------------------------------------------------------------------
   // Soldaditos (modelo hecho de piezas, un solo color como los de verdad)
   // ------------------------------------------------------------------
@@ -1579,6 +1634,7 @@
   }
   function spawnPoint(team) {
     if (mode === 'ffa') return ffaSpawn();
+    if (mode === 'pvp') return pvpSpawn();
     // en la parte de afuera de la mesa de su equipo
     const [dx, dz] = TEAM_DIR[team], c = baseCenter(team);
     for (let i = 0; i < 40; i++) {
@@ -1592,10 +1648,11 @@
   }
   function respawn(s) {
     s.pos.copyFrom(spawnPoint(s.team)); s.vel.setAll(0);
-    s.alive = true; s.hp = s.maxHp; s.spawnProt = mode === 'ffa' ? 3 : 1.5; s.yaw = Math.atan2(-s.pos.x, -s.pos.z); s.pitch = 0;
+    s.alive = true; s.hp = s.maxHp; s.spawnProt = mode === 'ffa' ? 3 : 1.5;
+    if (s === P && mode === 'pvp') { P.deathT = 0; netSpawn(); } s.yaw = Math.atan2(-s.pos.x, -s.pos.z); s.pitch = 0;
     s.reloadT = 0; s.h = H; s.item = null; s.shieldT = 0; setShield(s, false);
     if (s === P) {
-      P.weapons.forEach((w) => (w.ammo = w.def.mag)); P.nades = mode === 'ffa' ? 0 : P.cls.nades; P.crouch = false;
+      P.weapons.forEach((w) => (w.ammo = w.def.mag)); P.nades = mode === 'teams' ? P.cls.nades : 0; P.crouch = false;
       showMsg(''); updateHud(true);
     } else {
       if (mode === 'ffa') { s.wdef = PISTOL; s.nades = 0; }
@@ -1708,7 +1765,9 @@
           const head = hy > hitS.pos.y + hitS.h - 0.36;
           let dmg = p.dmg * (head ? 1.6 : 1);
           if (p.def.id === 'shotgun') { const dist = V3.Distance(new V3(hx, hy, hz), p.owner.pos); dmg *= clamp(1.25 - dist / 22, 0.3, 1); }
-          damage(hitS, dmg, p.owner, head, p.def.id);
+          if (mode !== 'pvp') damage(hitS, dmg, p.owner, head, p.def.id);
+          else if (p.owner === P && hitS.remote) netHit(hitS, dmg, head, p.def.id); // online: el que dispara avisa el golpe
+          else puff(hx, hy, hz);
         } else puff(hx, hy, hz);
         giveMesh(p.key, p.mesh); projectiles.splice(i, 1);
         continue;
@@ -2192,7 +2251,12 @@
   let scoreEls = [];
   function setupScoreHud() {
     $('stormInfo').classList.toggle('hidden', mode !== 'ffa');
-    if (mode === 'ffa') {
+    document.body.classList.toggle('pvp', mode === 'pvp');
+    if (mode === 'pvp') {
+      const list = [...pvpSol.values()].sort((a, b) => a.slot - b.slot);
+      hud.score.innerHTML = list.map((s) => `<span class="team" style="color:${s.hex}">${s === P ? 'TÚ' : escName(s.name).toUpperCase()} <b data-pk="${s.slot}">0</b></span>`).join('') + `<span class="goal">Meta: ${PVP_WIN}</span>`;
+      scoreEls = [];
+    } else if (mode === 'ffa') {
       hud.score.innerHTML = `<span class="team">QUEDAN <b id="ffaLeft">0</b></span><span class="team" style="color:#ffd23f">ELIMINACIONES <b id="ffaKills">0</b></span><span class="goal ffa">${curMap.name} · ${duo ? 'Dúos' : 'Solo'}</span>`;
       scoreEls = [];
     } else {
@@ -2209,10 +2273,15 @@
   function updateHud(force) {
     const w = P.weapons[P.wi];
     const left = mode === 'ffa' ? aliveCount() : 0;
-    const key = [score.join(','), left, P.kills, Math.ceil(P.hp), P.wi, w.ammo, P.nades, P.reloadT > 0, P.item, Math.ceil(P.shieldT || 0), P.weapons.length].join('|');
+    const pk = mode === 'pvp' ? [...pvpSol.values()].map((s) => s.slot + ':' + s.kills).join(',') : '';
+    const key = [score.join(','), pk, left, P.kills, Math.ceil(P.hp), P.wi, w.ammo, P.nades, P.reloadT > 0, P.item, Math.ceil(P.shieldT || 0), P.weapons.length].join('|');
     if (!force && key === lastHudKey) return;
     lastHudKey = key;
     if (mode === 'ffa') { $('ffaLeft').textContent = left; $('ffaKills').textContent = P.kills; }
+    if (mode === 'pvp') {
+      const lead = Math.max(0, ...[...pvpSol.values()].map((s) => s.kills));
+      hud.score.querySelectorAll('[data-pk]').forEach((el) => { const s = pvpSol.get(+el.dataset.pk); if (!s) return; el.textContent = s.kills; el.parentNode.classList.toggle('lead', lead > 0 && s.kills === lead); });
+    }
     scoreEls.forEach((el, t) => { el.textContent = score[t]; });
     const lead = Math.max(...score);
     scoreEls.forEach((el, t) => el.parentNode.classList.toggle('lead', lead > 0 && score[t] === lead));
@@ -2246,6 +2315,7 @@
   function nameTag(s) {
     if (s === P) return `<span class="me">${s.name}</span>`;
     if (mode === 'ffa') return `<span style="color:${s.hex};font-weight:700">${s.name}${s === mateOf(P) ? ' (compañero)' : ''}</span>`;
+    if (mode === 'pvp') return `<span style="color:${s.hex};font-weight:700">${escName(s.name)}</span>`;
     return `<span class="t${s.team}">${s.name}</span>`;
   }
   function pushFeed(div) {
@@ -2544,7 +2614,9 @@
     const moving = Math.hypot(P.vel.x, P.vel.z) > 1 ? 1.6 : 1;
     let spread = def.spread * moving * (P.onGround ? 1 : 2) * (P.crouch ? 0.7 : 1) * (aimDown ? 0.5 : 1);
     if (def.pellets > 1) spread = def.spread;
-    for (let i = 0; i < def.pellets; i++) spawnProjectile(P, def, origin, jitter(base, spread), 1);
+    const dirs = [];
+    for (let i = 0; i < def.pellets; i++) { const d = jitter(base, spread); dirs.push(d); spawnProjectile(P, def, origin, d, 1); }
+    if (mode === 'pvp') netShot(origin, dirs);
     sfx(def.sound);
     P.pitch -= def.kick * (P.crouch ? 0.6 : 1); vmKick = 1;
     if (w.ammo === 0) startReload();
@@ -2603,10 +2675,10 @@
     if (jumpPressed && P.onGround) { P.vel.y = P.cls.jump * (P.crouch ? 0.8 : 1); sfx('jump'); }
     jumpPressed = false;
     moveBody(P, dt);
-    if (P.pos.y < -18) { kill(P, null, 'fall'); return; }
+    if (P.pos.y < -18) { if (mode === 'pvp') respawn(P); else kill(P, null, 'fall'); return; }
 
-    // vida que se recupera sola si no recibes daño
-    if (gameTime - P.lastHurtT > 4 && P.hp < P.maxHp) P.hp = Math.min(P.maxHp, P.hp + 14 * dt);
+    // vida que se recupera sola si no recibes daño (online la maneja el creador de la sala)
+    if (mode !== 'pvp' && gameTime - P.lastHurtT > 4 && P.hp < P.maxHp) P.hp = Math.min(P.maxHp, P.hp + 14 * dt);
 
     // recarga
     if (P.reloadT > 0) {
@@ -3000,6 +3072,7 @@
   $('tabs').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) { initAudio(); sfx('swap'); showTab(b.dataset.tab); } });
 
   function startMatch() {
+    if (cfg.mode === 'pvp') { openOnline(); return; } // el PvP online se arranca desde su sala
     initAudio();
     diff = DIFFS[chosenDiff];
     mode = cfg.mode === 'ffa' ? 'ffa' : 'teams';
@@ -3043,7 +3116,9 @@
     ui.pause.classList.remove('hidden'); ui.touch.classList.add('hidden');
     if (document.pointerLockElement) document.exitPointerLock();
   }
-  function toMenu() {
+  function toMenu(keepNet) {
+    if (mode === 'pvp') { pvpCleanup(); P.team = 0; }
+    if (net.on && keepNet !== true) netLeave(null, true);
     state = 'menu';
     ui.pause.classList.add('hidden'); ui.over.classList.add('hidden'); ui.hud.classList.add('hidden'); ui.touch.classList.add('hidden');
     ui.menu.classList.remove('hidden'); document.body.classList.remove('playing');
@@ -3055,7 +3130,7 @@
     checkRotate();
   }
   function endMatch() {
-    state = 'over';
+    state = 'over'; $('again').textContent = 'Jugar otra vez';
     if (mode === 'ffa') {
       const won = teamAlive(P.team);
       $('overTitle').textContent = won ? (duo ? '¡GANÓ TU DÚO!' : '¡GANASTE LA BATALLA CAMPAL!') : `Quedaste ${P.place}º de ${teamCount()}${duo ? ' dúos' : ''}`;
@@ -3084,7 +3159,7 @@
     ui.rotate.classList.toggle('hidden', !(touchMode && state === 'playing' && innerHeight > innerWidth));
   }
   // Elegir modo (arriba de INICIAR) y, para la Batalla campal, la ventana de mapas
-  if (cfg.mode !== 'ffa') cfg.mode = 'teams';
+  if (cfg.mode !== 'ffa' && cfg.mode !== 'pvp') cfg.mode = 'teams';
   if (!['plaza', 'casa', 'barrio'].includes(cfg.map)) cfg.map = 'plaza';
   if (cfg.squad !== 'duo') cfg.squad = 'solo';
   function showModePick() {
@@ -3098,6 +3173,7 @@
     const b = e.target.closest('.modeCard'); if (!b) return;
     initAudio(); sfx('swap');
     if (b.dataset.mode === 'ffa') { showModePick(); $('mapPick').classList.remove('hidden'); return; }
+    if (b.dataset.mode === 'pvp') { cfg.mode = 'pvp'; saveCfg(); showModePick(); openOnline(); return; }
     cfg.mode = 'teams'; saveCfg(); showModePick();
   });
   $('mapPick').addEventListener('click', (e) => {
@@ -3108,10 +3184,20 @@
     if (e.target.id === 'mapBack' || e.target === $('mapPick')) $('mapPick').classList.add('hidden');
   });
   showModePick();
+  // Link de una sala (…?sala=CODIGO): abre directo la ventana para entrar
+  {
+    const q = new URLSearchParams(location.search), sala = q.get('sala');
+    if (sala) {
+      cfg.mode = 'pvp'; showModePick();
+      setTimeout(() => openOnline(sala.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5)), 0);
+      q.delete('sala');
+      try { history.replaceState(null, '', location.pathname + (q.toString() ? '?' + q : '')); } catch (e) { /* nada */ }
+    }
+  }
   $('play').addEventListener('click', startMatch);
   $('resume').addEventListener('click', () => { initAudio(); resume(); });
   $('quit').addEventListener('click', toMenu);
-  $('again').addEventListener('click', startMatch);
+  $('again').addEventListener('click', () => { if (mode === 'pvp') pvpBackToRoom(); else startMatch(); });
   $('toMenu').addEventListener('click', toMenu);
 
   // ------------------------------------------------------------------
@@ -3208,6 +3294,477 @@
   addEventListener('resize', () => { engine.resize(); checkRotate(); });
 
   // ------------------------------------------------------------------
+  // PvP online (1 vs 1 vs 1): salas con código y conexión directa entre los jugadores (WebRTC con PeerJS).
+  // El que crea la sala hace de árbitro: lleva la vida y las eliminaciones de todos.
+  // El que dispara avisa cuándo le pegó a alguien (así se siente al instante aunque haya un poco de demora).
+  // ------------------------------------------------------------------
+  const PVP_WIN = 10, PVP_MAX = 3;
+  const PVP_COLORS = ['#3a86ff', '#ef233c', '#2fb344'];
+  const PVP_GUNS = [WEAPONS[0], WEAPONS[1]]; // rifle y escopeta
+  const NET_PREFIX = 'plasticarmy-v1-';
+  const CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+  const OFFLINE_TXT = '📡 No tienes internet. Para jugar online tienes que estar conectado.';
+  const escName = (n) => String(n == null ? '' : n).replace(/[<>&"'`]/g, '');
+  const cleanName = (n) => escName(n).trim().slice(0, 14) || 'Soldadito';
+  const num = (v, d = 0) => (Number.isFinite(+v) ? +v : d);
+  const r2 = (v) => Math.round(v * 100) / 100, r3 = (v) => Math.round(v * 1000) / 1000;
+  const netNow = () => performance.now() / 1000;
+  const net = { on: false, host: false, peer: null, conns: new Map(), conn: null, slot: 0, code: '', name: '', players: [], inMatch: false, ended: false, sendT: 0, pingT: 0, lastRx: 0, busy: false };
+  const pvpSol = new Map(); // casillero (0 = el que creó la sala, 1, 2) -> soldadito; el tuyo es P
+  let pvpLastHp = 100;
+  const onUI = { box: $('online'), start: $('onStart'), room: $('onRoom'), msg: $('onMsg') };
+
+  function pvpSpawn() {
+    const S = CUBOS_S - 3;
+    let best = null, bestD = -1;
+    for (let i = 0; i < 50; i++) {
+      const x = rand(-S, S), z = rand(-S, S);
+      if (!freeSpot(x, z)) continue;
+      let d = 99;
+      for (const s of pvpSol.values()) if (s !== P && s.alive) d = Math.min(d, Math.hypot(s.pos.x - x, s.pos.z - z));
+      if (d > bestD) { bestD = d; best = new V3(x, 0.05, z); }
+      if (d > 26) break;
+    }
+    return best || new V3(0, 5.5, 0);
+  }
+
+  // --- La librería de conexión se baja solo cuando alguien entra al modo online ---
+  let peerLib = null;
+  function loadPeer() {
+    if (window.Peer) return Promise.resolve();
+    return peerLib || (peerLib = new Promise((ok, fail) => {
+      const sc = document.createElement('script'); sc.src = 'lib/peerjs.min.js';
+      sc.onload = ok; sc.onerror = () => { peerLib = null; fail(new Error('lib')); };
+      document.head.appendChild(sc);
+    }));
+  }
+  function peerOpts() {
+    const o = { debug: 0 };
+    const q = new URLSearchParams(location.search).get('peerserver'); // solo para pruebas con un servidor de salas propio
+    if (q) { const [host, port] = q.split(':'); Object.assign(o, { host, port: +port || 9000, path: '/', secure: false }); }
+    return o;
+  }
+  function netErrText(err) {
+    const t = err && err.type;
+    if (t === 'peer-unavailable') return 'No existe una sala con ese código (o ya se cerró). Revisa el código.';
+    if (t === 'browser-incompatible') return 'Este navegador no puede jugar online. Prueba con Chrome o Safari actualizados.';
+    if (navigator.onLine === false || ['network', 'server-error', 'socket-error', 'socket-closed'].includes(t)) return '📡 No se pudo conectar. Para jugar online tienes que tener internet.';
+    return 'No se pudo conectar (' + (t || 'error') + '). Prueba otra vez.';
+  }
+  function hostBroadcast(msg, except) {
+    for (const [slot, c] of net.conns) if (slot !== except && c.open) { try { c.send(msg); } catch (e) { /* se fue */ } }
+  }
+  function netSendHost(msg) { if (net.conn && net.conn.open) { try { net.conn.send(msg); } catch (e) { /* se cortó */ } } }
+  const killsArr = () => [...pvpSol.values()].map((s) => [s.slot, s.kills]);
+  function applyKills(ks) { if (Array.isArray(ks)) for (const e of ks) { const s = Array.isArray(e) && pvpSol.get(e[0]); if (s) s.kills = num(e[1]); } }
+
+  // --- Ventana de la sala ---
+  function onMsg(t, bad) { onUI.msg.textContent = t || ''; onUI.msg.classList.toggle('bad', !!bad); }
+  function roomLink() {
+    const q = new URLSearchParams(location.search); q.delete('sala'); q.set('sala', net.code);
+    return location.origin + location.pathname + '?' + q.toString();
+  }
+  function openOnline(code) {
+    initAudio();
+    onUI.box.classList.remove('hidden');
+    $('onName').value = net.name || cfg.name || ('Soldadito' + ((Math.random() * 90 + 10) | 0));
+    if (code) $('onCode').value = code;
+    showOnlineView();
+    if (!net.on) onMsg(navigator.onLine === false ? OFFLINE_TXT : '', navigator.onLine === false);
+  }
+  function closeOnline() { onUI.box.classList.add('hidden'); }
+  function showOnlineView() {
+    onUI.start.classList.toggle('hidden', net.on);
+    onUI.room.classList.toggle('hidden', !net.on);
+    if (net.on) renderRoom();
+  }
+  function renderRoom() {
+    if (!net.on) return;
+    $('onCodeBig').textContent = net.code;
+    $('onLink').value = roomLink();
+    $('onPlayers').innerHTML = [0, 1, 2].map((slot) => {
+      const p = net.players.find((q) => q.s === slot);
+      return p ? `<li style="border-color:${PVP_COLORS[slot]}"><i style="background:${PVP_COLORS[slot]}"></i>${escName(p.n)}${slot === net.slot ? ' (tú)' : ''}${slot === 0 ? ' 👑' : ''}</li>`
+        : '<li class="empty"><i></i>Esperando jugador…</li>';
+    }).join('');
+    const n = net.players.length;
+    $('onGo').classList.toggle('hidden', !net.host);
+    $('onGo').disabled = n < 2;
+    $('onWait').textContent = net.host
+      ? (n < 2 ? 'Pásales el código o el link a tus amigos. Pueden entrar 2 más.' : n < 3 ? 'Ya pueden jugar 1 contra 1, o esperar a uno más para el 1v1v1.' : '¡Sala llena! Aprieta EMPEZAR.')
+      : (net.inMatch ? 'Entrando a la partida…' : 'Esperando que el creador de la sala apriete EMPEZAR…');
+  }
+  const needNet = () => { if (navigator.onLine === false) { onMsg(OFFLINE_TXT, true); return false; } return true; };
+  const takeName = () => { net.name = cfg.name = cleanName($('onName').value); $('onName').value = net.name; saveCfg(); };
+
+  async function netCreate() {
+    if (net.busy || net.on || !needNet()) return;
+    takeName(); net.busy = true; onMsg('Creando la sala…');
+    try { await loadPeer(); } catch (e) { net.busy = false; onMsg('No se pudo cargar el modo online. Revisa tu internet.', true); return; }
+    const tryCode = (left) => {
+      const code = Array.from({ length: 5 }, () => CODE_CHARS[(Math.random() * CODE_CHARS.length) | 0]).join('');
+      const peer = new Peer(NET_PREFIX + code, peerOpts());
+      const to = setTimeout(() => { if (!net.on && net.busy) { peer.destroy(); net.busy = false; onMsg('No se pudo conectar al servidor de salas. Revisa tu internet y prueba otra vez.', true); } }, 12000);
+      peer.on('open', () => {
+        clearTimeout(to);
+        if (!net.busy) { peer.destroy(); return; } // ya se había rendido
+        Object.assign(net, { on: true, host: true, peer, conn: null, code, slot: 0, players: [{ s: 0, n: net.name }], inMatch: false, ended: false, busy: false, lastRx: netNow() });
+        net.conns.clear();
+        onMsg(''); showOnlineView();
+      });
+      peer.on('connection', (c) => { if (net.peer === peer) hostAccept(c); else c.close(); });
+      peer.on('error', (err) => {
+        clearTimeout(to);
+        if (net.peer === peer) return; // con la sala abierta, los errores sueltos no la cierran
+        peer.destroy();
+        if (err.type === 'unavailable-id' && left > 0 && net.busy) { tryCode(left - 1); return; }
+        if (net.busy) { net.busy = false; onMsg(netErrText(err), true); }
+      });
+      // si se pierde el contacto con el servidor de salas, se reintenta (los que ya están adentro siguen jugando)
+      peer.on('disconnected', () => { if (net.peer === peer && !peer.destroyed) setTimeout(() => { try { if (net.peer === peer && !peer.destroyed) peer.reconnect(); } catch (e) { /* nada */ } }, 2000); });
+    };
+    tryCode(3);
+  }
+
+  async function netJoin(raw) {
+    const code = String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (code.length !== 5) { onMsg('Escribe el código de 5 letras de la sala.', true); return; }
+    if (net.busy || net.on || !needNet()) return;
+    takeName(); net.busy = true; onMsg('Entrando a la sala ' + code + '…');
+    try { await loadPeer(); } catch (e) { net.busy = false; onMsg('No se pudo cargar el modo online. Revisa tu internet.', true); return; }
+    const peer = new Peer(peerOpts());
+    let done = false;
+    const fail = (t) => { if (done) return; done = true; clearTimeout(to); try { peer.destroy(); } catch (e) { /* nada */ } net.busy = false; onMsg(t, true); };
+    const to = setTimeout(() => fail('No se pudo entrar a la sala. Revisa el código y tu internet.'), 15000);
+    peer.on('error', (err) => { if (net.peer !== peer) fail(netErrText(err)); });
+    peer.on('open', () => {
+      const c = peer.connect(NET_PREFIX + code, { reliable: true, serialization: 'json' });
+      c.on('open', () => c.send({ t: 'hello', n: net.name, v: 1 }));
+      c.on('data', (d) => {
+        if (net.conn !== c) {
+          if (d && d.t === 'full') { fail('La sala está llena (ya hay 3 jugadores).'); return; }
+          if (!d || d.t !== 'welcome' || done) return;
+          done = true; clearTimeout(to);
+          Object.assign(net, { on: true, host: false, peer, conn: c, code, slot: clamp(num(d.s, 1) | 0, 1, PVP_MAX - 1), players: [], inMatch: false, ended: false, busy: false });
+          net.conns.clear(); onMsg('');
+        }
+        net.lastRx = netNow();
+        clientMsg(d);
+      });
+      c.on('close', () => { if (net.conn === c) netLeave('Se cerró la sala (el creador se fue o se cortó la conexión).'); else fail('No se pudo entrar a la sala.'); });
+      c.on('error', () => { if (net.conn !== c) fail('No se pudo entrar a la sala.'); });
+    });
+  }
+
+  function netLeave(reason, fromMenu) {
+    const wasPvp = mode === 'pvp' && state !== 'menu';
+    if (net.host) hostBroadcast({ t: 'bye' });
+    const peer = net.peer;
+    Object.assign(net, { on: false, host: false, peer: null, conn: null, players: [], inMatch: false, ended: false, busy: false, code: '' });
+    net.conns.clear();
+    if (peer) setTimeout(() => { try { peer.destroy(); } catch (e) { /* nada */ } }, 300);
+    if (wasPvp && !fromMenu) toMenu();
+    if (reason) { openOnline(); onMsg(reason, true); } else if (!onUI.box.classList.contains('hidden')) showOnlineView();
+  }
+
+  // --- El creador de la sala (árbitro) ---
+  function hostAccept(c) {
+    c.lastRx = netNow();
+    c.on('data', (d) => { c.lastRx = netNow(); hostMsg(c, d); });
+    c.on('close', () => hostDrop(c));
+    c.on('error', () => hostDrop(c));
+  }
+  function freeSlot() { for (let s = 1; s < PVP_MAX; s++) if (!net.players.some((p) => p.s === s)) return s; return -1; }
+  function hostMsg(c, d) {
+    if (!d || typeof d !== 'object' || !net.on) return;
+    if (d.t === 'hello') {
+      if (c.slot != null) return;
+      const slot = freeSlot();
+      if (slot < 0) { try { c.send({ t: 'full' }); } catch (e) { /* nada */ } setTimeout(() => c.close(), 500); return; }
+      c.slot = slot; net.conns.set(slot, c);
+      net.players.push({ s: slot, n: cleanName(d.n) });
+      applyRoster(net.players);
+      c.send({ t: 'welcome', s: slot, pl: net.players, im: net.inMatch ? 1 : 0, ks: killsArr() });
+      hostBroadcast({ t: 'roster', pl: net.players }, slot);
+      return;
+    }
+    const slot = c.slot;
+    if (slot == null || net.conns.get(slot) !== c) return;
+    const s = pvpSol.get(slot);
+    switch (d.t) {
+      case 'st': if (s && mode === 'pvp') applyState(s, d); break;
+      case 'shot': if (s && mode === 'pvp' && net.inMatch) { remoteShot(s, d); hostBroadcast({ t: 'shot', s: slot, w: d.w ? 1 : 0, o: d.o, d: d.d }, slot); } break;
+      case 'hit': hostDamage(num(d.v, -1), num(d.d), slot, !!d.h, d.w === 'shotgun' ? 'shotgun' : 'rifle'); break;
+      case 'spawn': hostSpawn(slot, d.p); break;
+    }
+  }
+  function hostDrop(c) {
+    if (c.slot == null || net.conns.get(c.slot) !== c) return;
+    const slot = c.slot; net.conns.delete(slot); c.slot = null;
+    try { c.close(); } catch (e) { /* nada */ }
+    net.players = net.players.filter((q) => q.s !== slot);
+    hostBroadcast({ t: 'roster', pl: net.players });
+    applyRoster(net.players);
+    if (net.inMatch && !net.ended && mode === 'pvp' && net.players.length < 2) hostEnd(true);
+  }
+  function hostStart() {
+    if (!net.host || net.players.length < 2) return;
+    net.inMatch = true; net.ended = false;
+    hostBroadcast({ t: 'start' });
+    startPvp();
+  }
+  function hostDamage(vs, amount, as, head, how) {
+    const t = pvpSol.get(vs), a = pvpSol.get(as), now = netNow();
+    if (!t || !a || t === a || !t.alive || now < t.protUntil || !net.inMatch || net.ended) return;
+    t.hp -= clamp(amount, 0, 25); t.lastHurtT = now;
+    if (t.hp > 0) return;
+    t.hp = 0; t.alive = false; a.kills++;
+    const msg = { t: 'kill', v: vs, k: as, how, h: head ? 1 : 0, ks: killsArr() };
+    hostBroadcast(msg); onKill(msg);
+    if (a.kills >= PVP_WIN) hostEnd(false);
+  }
+  function hostSpawn(slot, p) {
+    const s = pvpSol.get(slot);
+    if (!s || !net.inMatch || net.ended) return;
+    s.alive = true; s.hp = s.maxHp; s.protUntil = netNow() + 1.5; s.lastHurtT = -99;
+    if (s !== P && Array.isArray(p)) { s.hasState = false; applyState(s, { p, y: s.yaw, pi: 0, w: s.wi, c: 0 }); }
+  }
+  function hostEnd(alone) {
+    if (net.ended) return;
+    const list = [...pvpSol.values()].sort((a, b) => b.kills - a.kills);
+    const msg = { t: 'end', w: alone ? net.slot : list[0] ? list[0].slot : -1, ks: killsArr(), alone: alone ? 1 : 0 };
+    hostBroadcast(msg); onEnd(msg);
+  }
+
+  // --- Los que entran a la sala ---
+  function clientMsg(d) {
+    if (!d || typeof d !== 'object') return;
+    switch (d.t) {
+      case 'welcome': applyRoster(d.pl); if (d.im) startPvp(d.ks); else showOnlineView(); break;
+      case 'roster': applyRoster(d.pl); break;
+      case 'start': startPvp(); break;
+      case 'bye': netLeave('El creador cerró la sala.'); break;
+      case 'snap':
+        if (mode !== 'pvp' || !Array.isArray(d.pl)) break;
+        for (const e of d.pl) {
+          if (!e || typeof e !== 'object') continue;
+          if (e.s === net.slot) { if (e.a && P.alive) P.hp = clamp(num(e.hp, P.hp), 0, 200); P.kills = num(e.k, P.kills); continue; }
+          const s = pvpSol.get(e.s); if (!s) continue;
+          const was = s.alive; s.alive = !!e.a;
+          if (s.alive && !was) { s.hasState = false; s.deadT = 0; } // volvió a aparecer: salta directo a su lugar
+          applyState(s, e); s.hp = num(e.hp); s.kills = num(e.k);
+        }
+        break;
+      case 'shot': if (mode === 'pvp') remoteShot(pvpSol.get(d.s), d); break;
+      case 'kill': if (mode === 'pvp') onKill(d); break;
+      case 'end': net.inMatch = false; if (mode === 'pvp') onEnd(d); break;
+    }
+  }
+  function applyRoster(pl) {
+    if (!Array.isArray(pl)) return;
+    net.players = pl.filter((p) => p && Number.isInteger(p.s) && p.s >= 0 && p.s < PVP_MAX).map((p) => ({ s: p.s, n: cleanName(p.n) }));
+    if (mode === 'pvp' && state !== 'menu') {
+      const want = new Set(net.players.map((p) => p.s));
+      for (const [slot, s] of [...pvpSol]) if (s !== P && !want.has(slot)) { addNote(s, 'se fue de la sala'); removeRemote(slot); }
+      for (const p of net.players) if (p.s !== net.slot && !pvpSol.has(p.s)) addNote(addRemote(p.s, p.n), 'entró a la sala');
+      soldiers = [...pvpSol.values()];
+      setupScoreHud(); updateHud(true);
+    }
+    if (!onUI.box.classList.contains('hidden')) renderRoom();
+  }
+
+  // --- Soldaditos de los otros jugadores ---
+  function nameLabel(text, hex) {
+    const t = new BABYLON.DynamicTexture('nl', { width: 256, height: 64 }, scene, true);
+    const c = t.getContext(); c.clearRect(0, 0, 256, 64);
+    c.font = 'bold 34px "Trebuchet MS", sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
+    c.lineWidth = 7; c.strokeStyle = 'rgba(20,20,40,.9)'; c.strokeText(text, 128, 34); c.fillStyle = hex; c.fillText(text, 128, 34);
+    t.update(); t.hasAlpha = true;
+    const m = new BABYLON.StandardMaterial('nlm', scene);
+    m.emissiveTexture = t; m.opacityTexture = t; m.disableLighting = true; m.fogEnabled = false; m.backFaceCulling = false;
+    m.diffuseColor = m.specularColor = C3.Black();
+    const pl = BABYLON.MeshBuilder.CreatePlane('nlp', { width: 1.7, height: 0.42 }, scene);
+    pl.material = m; pl.billboardMode = BABYLON.Mesh.BILLBOARDMODE_ALL; pl.isPickable = false;
+    return pl;
+  }
+  function addRemote(slot, name) {
+    const s = makeSoldier(slot, false, name);
+    Object.assign(s, { remote: true, slot, hex: PVP_COLORS[slot], alive: false, hp: 100, maxHp: 100, tgt: new V3(), hasState: false, wi: 0, deadT: 0, protUntil: 0 });
+    s.mesh = makeSoldierMesh('net' + slot, s.hex); s.mesh.setEnabled(false);
+    s.label = nameLabel(escName(name), ['#8ec5ff', '#ff8a95', '#8fe39b'][slot]); s.label.parent = s.mesh; s.label.position.y = 2.3;
+    setSoldierGun(s, PVP_GUNS[0].id);
+    pvpSol.set(slot, s);
+    return s;
+  }
+  function removeRemote(slot) {
+    const s = pvpSol.get(slot);
+    if (!s || s === P) return;
+    if (s.label) { s.label.material.emissiveTexture.dispose(); s.label.material.dispose(); }
+    removeCaster(s.mesh); s.mesh.dispose();
+    pvpSol.delete(slot);
+  }
+  function applyState(s, d) {
+    const p = d.p;
+    if (!Array.isArray(p)) return;
+    s.tgt.set(clamp(num(p[0]), -60, 60), clamp(num(p[1]), -20, 40), clamp(num(p[2]), -60, 60));
+    if (!s.hasState || V3.DistanceSquared(s.pos, s.tgt) > 36) s.pos.copyFrom(s.tgt);
+    s.hasState = true;
+    s.yaw = num(d.y, s.yaw); s.pitch = clamp(num(d.pi), -1.5, 1.5); s.wi = d.w ? 1 : 0; s.h = d.c ? H_CROUCH : H;
+  }
+  function remoteShot(s, d) {
+    if (!s || s === P || !Array.isArray(d.o) || !Array.isArray(d.d)) return;
+    const def = PVP_GUNS[d.w ? 1 : 0], o = new V3(num(d.o[0]), num(d.o[1]), num(d.o[2]));
+    s.wi = d.w ? 1 : 0;
+    for (const v of d.d.slice(0, 10)) {
+      if (!Array.isArray(v)) continue;
+      const dir = new V3(num(v[0]), num(v[1]), num(v[2]));
+      if (dir.lengthSquared() < 0.5) continue;
+      spawnProjectile(s, def, o.clone(), dir.normalize(), 0); // solo se ve: el daño lo avisa el que disparó
+    }
+    sfx(def.sound, Math.max(0.12, volAt(o)));
+  }
+  function netShot(o, dirs) {
+    if (!net.on) return;
+    const msg = { t: 'shot', w: P.wi, o: [r2(o.x), r2(o.y), r2(o.z)], d: dirs.map((d) => [r3(d.x), r3(d.y), r3(d.z)]) };
+    if (net.host) hostBroadcast({ ...msg, s: net.slot }); else netSendHost(msg);
+  }
+  function netHit(t, dmg, head, how) {
+    hitmarker(head); sfx(head ? 'head' : 'hit');
+    if (net.host) hostDamage(t.slot, dmg, net.slot, head, how);
+    else netSendHost({ t: 'hit', v: t.slot, d: r2(dmg), h: head ? 1 : 0, w: how });
+  }
+  function netSpawn() {
+    if (!net.on) return;
+    const p = [r2(P.pos.x), r2(P.pos.y), r2(P.pos.z)];
+    if (net.host) hostSpawn(net.slot, p); else netSendHost({ t: 'spawn', p });
+  }
+  function onKill(d) {
+    applyKills(d.ks);
+    const v = pvpSol.get(d.v), k = pvpSol.get(d.k);
+    if (!v) return;
+    v.alive = false; v.hp = 0; v.deaths++;
+    confetti(chestOf(v), 1);
+    addFeed(k && k !== v ? k : null, v, d.how === 'shotgun' ? 'shotgun' : 'rifle', !!d.h);
+    if (v === P) { P.deathT = 3; P.reloadT = 0; killerName = k && k !== P ? escName(k.name) : null; }
+    else v.deadT = 1.2;
+    if (k === P && v !== P) { sfx('kill'); showBanner(d.h ? '¡TIRO A LA CABEZA! +1' : '¡ELIMINADO! +1'); }
+    updateHud(true);
+  }
+  function onEnd(d) {
+    net.inMatch = false; net.ended = true;
+    applyKills(d.ks);
+    state = 'over';
+    const w = pvpSol.get(d.w), won = w === P;
+    const list = [...pvpSol.values()].sort((a, b) => b.kills - a.kills);
+    $('overTitle').textContent = won ? '¡GANASTE!' : w ? '¡Ganó ' + escName(w.name) + '!' : 'Se terminó la partida';
+    $('overTitle').style.color = won ? '#e0a800' : w ? w.hex : '#3a86ff';
+    $('overStats').innerHTML = (d.alone ? 'Los demás jugadores se fueron de la sala.<br>' : '') +
+      list.map((s, i) => `${i + 1}º <b style="color:${s.hex}">${s === P ? 'Tú' : escName(s.name)}</b> ${s.kills}`).join(' · ') + `<br>Veces que caíste: <b>${P.deaths}</b>`;
+    $('again').textContent = 'Volver a la sala';
+    ui.over.classList.remove('hidden'); ui.touch.classList.add('hidden'); ui.pause.classList.add('hidden');
+    sfx(won ? 'win' : 'lose');
+    if (won) for (let i = 0; i < 4; i++) confetti(new V3(P.pos.x + rand(-3, 3), P.pos.y + 3, P.pos.z + rand(-3, 3)), 2);
+    if (document.pointerLockElement) document.exitPointerLock();
+    wantsLock = false; mouseDown = false;
+  }
+
+  function startPvp(ks) {
+    initAudio();
+    closeOnline(); $('mapPick').classList.add('hidden'); ui.over.classList.add('hidden');
+    net.inMatch = true; net.ended = false;
+    mode = 'pvp'; duo = false;
+    setMap('cubos');
+    bots.forEach((b) => { removeCaster(b.mesh); b.mesh.dispose(); }); bots = [];
+    clearPickups(); clearTags(); stormInit(); hud.stormfx.classList.remove('on');
+    projectiles.forEach((p) => giveMesh(p.key, p.mesh)); projectiles.length = 0;
+    grenades.forEach((g) => giveMesh(g.key, g.mesh)); grenades.length = 0;
+    P.cls = CLASSES.fusilero; P.maxHp = 100; P.team = P.slot = net.slot; P.hex = PVP_COLORS[net.slot];
+    P.weapons = PVP_GUNS.map((def) => ({ def, ammo: def.mag })); P.wi = 0; buildSlots();
+    for (const slot of [...pvpSol.keys()]) removeRemote(slot);
+    pvpSol.clear(); pvpSol.set(net.slot, P);
+    for (const p of net.players) if (p.s !== net.slot) addRemote(p.s, p.n);
+    soldiers = [...pvpSol.values()];
+    soldiers.forEach((s) => { s.kills = 0; s.deaths = 0; });
+    applyKills(ks);
+    score.fill(0); hud.feed.innerHTML = '';
+    setupScoreHud();
+    respawn(P);
+    P.crouchToggle = false; $('bCrouch').classList.remove('on');
+    gameTime = 0; P.nextShot = 0; P.reloadT = 0; lastHudKey = ''; pvpLastHp = P.hp; killerName = null;
+    $('pauseNote').classList.remove('hidden');
+    resume();
+    showBanner('🧊 ¡A LOS CUBOS! Gana el primero en llegar a ' + PVP_WIN);
+  }
+  function pvpCleanup() {
+    for (const slot of [...pvpSol.keys()]) removeRemote(slot);
+    pvpSol.clear(); soldiers = [P];
+    document.body.classList.remove('pvp'); $('pauseNote').classList.add('hidden');
+    P.hex = '#5aa2ff'; P.slot = 0;
+    $('again').textContent = 'Jugar otra vez';
+  }
+  function pvpBackToRoom() { toMenu(true); openOnline(); }
+
+  // Se llama en cada cuadro mientras estás en una sala
+  function netUpdate(dt) {
+    const now = netNow();
+    const inGame = mode === 'pvp' && state !== 'menu';
+    for (const s of pvpSol.values()) {
+      if (s === P) continue;
+      if (s.hasState) { const k = 1 - Math.exp(-14 * dt); s.pos.x += (s.tgt.x - s.pos.x) * k; s.pos.y += (s.tgt.y - s.pos.y) * k; s.pos.z += (s.tgt.z - s.pos.z) * k; }
+      if (s.deadT > 0) s.deadT -= dt;
+      const show = inGame && s.hasState && (s.alive || s.deadT > 0);
+      s.mesh.setEnabled(show);
+      if (show) {
+        s.mesh.position.copyFrom(s.pos);
+        s.mesh.rotation.set(s.alive ? 0 : -Math.PI / 2 * Math.min(1, (1.2 - s.deadT) / 0.3), s.yaw, 0);
+        s.mesh.scaling.y = s.h / H;
+        setSoldierGun(s, PVP_GUNS[s.wi].id);
+      }
+    }
+    if (inGame) {
+      if (P.alive && P.hp < pvpLastHp - 0.5) { dmgFlash = Math.min(1, dmgFlash + (pvpLastHp - P.hp) / 45); sfx('hurt'); }
+      pvpLastHp = P.hp;
+      if (net.host && net.inMatch && !net.ended) { // la vida vuelve sola después de 4 s sin recibir daño
+        for (const s of pvpSol.values()) if (s.alive && now - s.lastHurtT > 4 && s.hp < s.maxHp) s.hp = Math.min(s.maxHp, s.hp + 14 * dt);
+      }
+    }
+    // si alguien deja de responder por mucho rato, se lo da por ido
+    if (net.host) { for (const c of [...net.conns.values()]) if (now - c.lastRx > 10) hostDrop(c); }
+    else if (now - net.lastRx > 10) { netLeave('Se perdió la conexión con la sala. Revisa tu internet.'); return; }
+    net.sendT -= dt; net.pingT -= dt;
+    if (inGame && net.inMatch && net.sendT <= 0) {
+      net.sendT = 0.05; // 20 veces por segundo
+      const me = { p: [r2(P.pos.x), r2(P.pos.y), r2(P.pos.z)], y: r3(P.yaw), pi: r3(P.pitch), w: P.wi, c: P.crouch ? 1 : 0 };
+      if (net.host) {
+        hostBroadcast({ t: 'snap', pl: [...pvpSol.values()].map((s) => (s === P
+          ? { s: P.slot, ...me, a: P.alive ? 1 : 0, hp: Math.ceil(P.hp), k: P.kills }
+          : { s: s.slot, p: [r2(s.tgt.x), r2(s.tgt.y), r2(s.tgt.z)], y: r3(s.yaw), pi: r3(s.pitch), w: s.wi, c: s.h < H ? 1 : 0, a: s.alive ? 1 : 0, hp: Math.ceil(s.hp), k: s.kills })) });
+      } else netSendHost({ t: 'st', ...me });
+      net.pingT = 1;
+    } else if (net.pingT <= 0) { net.pingT = 1; if (net.host) hostBroadcast({ t: 'ping' }); else netSendHost({ t: 'ping' }); }
+  }
+
+  // Botones de la ventana online
+  $('onCreate').addEventListener('click', () => netCreate());
+  $('onJoin').addEventListener('click', () => netJoin($('onCode').value));
+  $('onCode').addEventListener('input', (e) => { e.target.value = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5); });
+  $('onCode').addEventListener('keydown', (e) => { if (e.key === 'Enter') netJoin(e.target.value); });
+  $('onGo').addEventListener('click', () => hostStart());
+  $('onCopy').addEventListener('click', async () => {
+    const link = roomLink();
+    try { await navigator.clipboard.writeText(link); onMsg('¡Link copiado! Pégalo en WhatsApp o donde quieras.'); }
+    catch (e) { $('onLink').focus(); $('onLink').select(); onMsg('Copia el link de arriba y pásaselo a tus amigos.'); }
+  });
+  if (!navigator.share) $('onShare').classList.add('hidden');
+  $('onShare').addEventListener('click', () => { navigator.share({ title: 'Plastic Army', text: '¡Juguemos Plastic Army! Sala ' + net.code, url: roomLink() }).catch(() => {}); });
+  $('onBack').addEventListener('click', () => { if (net.on) netLeave(); closeOnline(); onMsg(''); });
+  addEventListener('offline', () => {
+    if (net.on) netLeave(OFFLINE_TXT);
+    else if (!onUI.box.classList.contains('hidden')) onMsg(OFFLINE_TXT, true);
+  });
+  addEventListener('online', () => { if (!net.on && onUI.msg.textContent === OFFLINE_TXT) onMsg(''); });
+
+  // ------------------------------------------------------------------
   // Bucle principal
   // ------------------------------------------------------------------
   colliders = MAPS.jardin.colliders;
@@ -3230,11 +3787,13 @@
       for (const b of bots) updateBot(b, dt);
       updateProjectiles(dt);
       updateGrenades(dt);
-      if (mode === 'teams') updateBoxes(dt); else { updatePickups(dt); updateTags(dt); updateStorm(dt); }
+      if (mode === 'teams') updateBoxes(dt); else if (mode === 'ffa') { updatePickups(dt); updateTags(dt); updateStorm(dt); }
       updateShields(dt);
-    } else if (state === 'over') {
+    } else if (state === 'over' || (mode === 'pvp' && state === 'paused')) {
+      if (mode === 'pvp' && state === 'paused' && !P.alive) updatePlayer(dt); // online la partida no se frena: igual vuelves
       updateProjectiles(dt); updateGrenades(dt);
     }
+    if (net.on) netUpdate(dt);
     for (let i = fxList.length - 1; i >= 0; i--) {
       const f = fxList[i]; f.t += dt; const k = Math.min(1, f.t / f.dur); f.upd(k);
       if (k >= 1) { f.end(); fxList.splice(i, 1); }
@@ -3254,5 +3813,5 @@
   // Para pruebas automáticas
   window.__pa = { get dbg() { return { mouseDown, touchMode, locked, nextShot: P.nextShot, gameTime, reloadT: P.reloadT, alive: P.alive }; }, scene, P, get bots() { return bots; }, score, get state() { return state; }, startMatch, firePlayer, playerNade, findRoute, walkable, givePower, playerItem,
     simulate(sec) { for (let t = 0; t < sec && state === 'playing'; t += 1 / 30) { gameTime += 1 / 30; for (const b of bots) updateBot(b, 1 / 30); updateProjectiles(1 / 30); updateGrenades(1 / 30); if (mode === 'teams') updateBoxes(1 / 30); else { updatePickups(1 / 30); updateTags(1 / 30); updateStorm(1 / 30); } updateShields(1 / 30); } }, get boxes() { return boxes; }, get boxDrops() { return boxDrops; },
-    setMap, MAPS, camera, photo(p, t, fov) { photoCam = p ? { p: new V3(...p), t: new V3(...t), fov } : null; }, get pickups() { return pickups; }, get mode() { return mode; }, cfg, get soldiers() { return soldiers; }, storm, get tags() { return tags; } };
+    setMap, MAPS, camera, photo(p, t, fov) { photoCam = p ? { p: new V3(...p), t: new V3(...t), fov } : null; }, get pickups() { return pickups; }, get mode() { return mode; }, cfg, get soldiers() { return soldiers; }, storm, get tags() { return tags; }, net, pvpSol, segWorld, freeSpot, V3, get curMap() { return curMap.id; } };
 })();
