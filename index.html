@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
   <title>Plastic Army</title>
-  <meta name="description" content="Plastic Army: soldaditos de juguete. Por equipos en el Jardín o Batalla campal en la Plaza y la Casa. Prototipo jugable.">
+  <meta name="description" content="Plastic Army: soldaditos de juguete. Por equipos en el Jardín, Batalla campal o PvP online 1 vs 1 vs 1 con amigos. Prototipo jugable.">
   <meta name="theme-color" content="#3a86ff">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -124,6 +124,7 @@
         <div class="mpCards">
           <button class="modeCard" data-mode="teams"><img src="img/modo-equipos.jpg" alt=""><span>Por equipos<small>Jardín · 4 equipos de 8</small></span></button>
           <button class="modeCard" data-mode="ffa"><img id="ffaImg" src="img/mapa-plaza.jpg" alt=""><span>Batalla campal<small id="ffaSub">Todos contra todos</small></span></button>
+          <button class="modeCard" data-mode="pvp"><img src="img/modo-pvp.jpg" alt=""><span>PvP online<small>1 vs 1 vs 1 · con amigos</small></span></button>
         </div>
       </div>
       <button id="play" class="start">INICIAR</button>
@@ -150,9 +151,35 @@
     </div>
   </div>
 
+  <!-- PvP online: crear una sala o entrar con un código -->
+  <div id="online" class="overlay hidden">
+    <div class="panel">
+      <h2>PvP online</h2>
+      <p class="sub">1 contra 1 contra 1 en la zona de cubos. Cada uno con <b>rifle</b> y <b>escopeta</b>. Gana el primero en llegar a <b>10</b> eliminaciones. Necesitas internet.</p>
+      <div id="onStart">
+        <div class="onRow"><label for="onName">Tu nombre</label><input id="onName" maxlength="14" autocomplete="off" spellcheck="false"></div>
+        <button id="onCreate" class="cta">Crear sala</button>
+        <div class="onOr">o entra a la sala de un amigo</div>
+        <div class="onRow"><input id="onCode" class="code" placeholder="CÓDIGO" maxlength="5" autocomplete="off" autocapitalize="characters" spellcheck="false"><button id="onJoin" class="onBtn">Unirse</button></div>
+      </div>
+      <div id="onRoom" class="hidden">
+        <div class="label">Código de la sala</div>
+        <div id="onCodeBig">-----</div>
+        <input id="onLink" readonly>
+        <div class="onRow"><button id="onCopy" class="onBtn">📋 Copiar link</button><button id="onShare" class="onBtn">📤 Compartir</button></div>
+        <ul id="onPlayers"></ul>
+        <p id="onWait" class="help"></p>
+        <button id="onGo" class="cta">EMPEZAR</button>
+      </div>
+      <p id="onMsg"></p>
+      <button id="onBack" class="small">Salir</button>
+    </div>
+  </div>
+
   <div id="pause" class="overlay hidden">
     <div class="panel">
       <h2>Pausa</h2>
+      <p id="pauseNote" class="help hidden">Online la partida sigue mientras estás en pausa.</p>
       <button id="resume" class="cta">Continuar</button>
       <button id="pauseSettings" class="small">⚙ Configuración</button>
       <button id="quit" class="small">Volver al menú</button>
@@ -225,6 +252,7 @@
         <p class="help pc-only">WASD moverse · Ratón apuntar · Clic disparar · Clic derecho mirilla · 1/2/3 o rueda cambiar arma · R recargar · G canica · F usar caja (escudo o mega granada) · Espacio saltar · Shift correr · C agacharse · Esc pausa</p>
         <p class="help touch-only">Joystick izquierdo: moverte · Joystick derecho: apuntar. ¡Disparas solo cuando la mira toca a un enemigo!</p>
         <p class="help">4 equipos de 8: <b class="blue">AZUL</b> (el tuyo), <b class="red">ROJO</b>, <b class="green">VERDE</b> y <b class="yellow">AMARILLO</b>. 3 veces por partida aparece una caja sorpresa en la mesa del centro. El primer equipo en llegar a <b>50</b> eliminaciones gana. ¡Cuidado con caerte al pasto!</p>
+        <p class="help"><b>PvP online</b> (1 vs 1 vs 1): creas una sala y les pasas el código o el link a 1 o 2 amigos. Todos con rifle y escopeta en la zona de cubos; gana el primero en llegar a 10 eliminaciones. Necesitas internet.</p>
         <p class="help"><b>Batalla campal</b> (50 jugadores, Solo o Dúos): empiezas con la pistolita en un lugar al azar y agarras armas y canicas del piso con solo pasar por encima. La tormenta violeta se va cerrando y afuera pierdes vida; el mapa chico de abajo a la izquierda te muestra la zona segura. En Dúos, si te eliminan y tu compañero pasa por tu chapita, vuelves cayendo del cielo con 50 de vida (una vez). Gana el último en pie.</p>
       </div>
       <button id="install" class="small hidden">Instalar el juego</button>

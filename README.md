@@ -1,6 +1,6 @@
 # Plastic Army 🪖
 
-Soldaditos de juguete peleando por equipos en un jardín gigante, o todos contra todos en la Plaza y en la Casa. Shooter en primera persona que se juega en el navegador (PC y celular) y se puede instalar como app.
+Soldaditos de juguete peleando por equipos en un jardín gigante, todos contra todos en la Plaza, la Casa y el Barrio, o 1 contra 1 contra 1 online con amigos. Shooter en primera persona que se juega en el navegador (PC y celular) y se puede instalar como app.
 
 **Jugar:** https://plastic-army.github.io/Plastic-army/ (cuando GitHub Pages esté activado)
 
@@ -25,6 +25,14 @@ Soldaditos de juguete peleando por equipos en un jardín gigante, o todos contra
 - **Dúos**: si te eliminan queda tu chapita; si tu compañero pasa por arriba, vuelves cayendo del cielo con 50 de vida (una sola vez). Mientras esperas, ves a tu compañero.
 - No se vuelve a aparecer de otra forma: gana el último soldadito (o dúo) en pie.
 
+## PvP online (1 vs 1 vs 1)
+- En **Elegir modo** toca **PvP online**. Pones tu nombre y tocas **Crear sala**: aparece un **código de 5 letras** y un **link** (con botones para copiarlo o compartirlo por WhatsApp).
+- Tus amigos abren el link (o escriben el código y tocan **Unirse**). Entran hasta 3. Con 2 ya se puede jugar; el que creó la sala toca **EMPEZAR**.
+- Mapa **Cubos**: una zona plana llena de cubos de juguete para cubrirse (algunos se pueden subir saltando) y una torre en el medio.
+- Cada uno tiene **2 armas**: rifle de bolitas y escopeta de corchos. Al caer vuelves a los 3 segundos en otro lugar. Gana el primero en llegar a **10 eliminaciones**.
+- **Hace falta internet sí o sí**: sin conexión el modo no deja entrar, y si se corta en la partida te avisa y te saca.
+- Cómo funciona: los jugadores se conectan directo entre ellos (WebRTC con [PeerJS](https://peerjs.com/), `lib/peerjs.min.js`); el servidor gratis de PeerJS solo sirve para encontrarse con el código. El que crea la sala hace de árbitro (lleva la vida y los puntos). No hace falta crear ninguna cuenta.
+
 ## Controles
 | PC | Celular |
 |---|---|
@@ -37,6 +45,7 @@ Soldaditos de juguete peleando por equipos en un jardín gigante, o todos contra
 Es una página estática, sin paso de compilación:
 - `index.html` y `css/style.css`: pantalla, menús y HUD.
 - `js/game.js`: todo el juego (mapa, física, armas, bots, controles).
+- `lib/peerjs.min.js`: conexión entre jugadores para el PvP online ([PeerJS](https://peerjs.com/) 1.5.5, se baja solo al entrar al modo online).
 - `lib/babylon.js`: motor 3D [Babylon.js](https://www.babylonjs.com/) 7.54.3.
 - `manifest.webmanifest`, `sw.js`, `icons/`: lo necesario para instalarlo como app.
 

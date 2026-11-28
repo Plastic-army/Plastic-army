@@ -234,3 +234,30 @@ body.touch #minimap { bottom: max(10px, env(safe-area-inset-bottom)); width: 112
 .mapCards { flex-wrap: nowrap; }
 .mapCard { width: calc((100% - 28px) / 3); max-width: 210px; }
 @media (max-height: 480px) { #mapPick .sub { display: none; } .squad button { padding: 3px 10px; font-size: 14px; } #mapPick .sub { font-size: 12px; margin-bottom: 2px; } #mapPick h2 { font-size: 24px; margin-bottom: 2px; } .mapCard b { font-size: 15px; padding-top: 3px; } .mapCard small { font-size: 10px; padding-bottom: 4px; } }
+
+/* ---------- PvP online: ventana de la sala ---------- */
+#online { z-index: 12; }
+#online .panel { max-width: 520px; }
+.onRow { display: flex; gap: 8px; justify-content: center; align-items: center; margin: 8px 0; flex-wrap: wrap; }
+.onRow label { font-weight: 800; }
+#online input { font: inherit; font-weight: 800; font-size: 18px; border: 3px solid #dee2e6; border-radius: 12px; padding: 6px 10px; color: #2b2d42; width: 200px; text-align: center; user-select: text; -webkit-user-select: text; touch-action: manipulation; }
+#online input:focus { border-color: #3a86ff; outline: none; }
+#online input.code { width: 150px; letter-spacing: 4px; text-transform: uppercase; }
+.onBtn { border: none; border-radius: 12px; background: #3a86ff; color: #fff; font: inherit; font-weight: 900; font-size: 17px; padding: 8px 16px; box-shadow: 0 4px 0 #2457b8; cursor: pointer; touch-action: manipulation; }
+.onBtn:active { transform: translateY(2px); box-shadow: 0 2px 0 #2457b8; }
+.onOr { font-weight: 700; color: #8d99ae; font-size: 14px; margin-top: 4px; }
+#onCodeBig { font-size: 46px; font-weight: 900; letter-spacing: 8px; color: #2b2d42; background: #fff3c4; border: 3px dashed #e0a800; border-radius: 14px; display: inline-block; padding: 2px 16px 2px 24px; user-select: text; -webkit-user-select: text; }
+#online #onLink { display: block; width: 100%; margin: 8px 0 0; font-size: 12px; font-weight: 700; color: #6c757d; border-width: 2px; }
+#onPlayers { list-style: none; padding: 0; margin: 10px 0 4px; display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+#onPlayers li { border: 3px solid #dee2e6; border-radius: 12px; padding: 5px 10px; font-weight: 800; display: flex; align-items: center; gap: 6px; min-width: 120px; justify-content: center; }
+#onPlayers li i { width: 14px; height: 14px; border-radius: 50%; background: #dee2e6; display: inline-block; }
+#onPlayers li.empty { color: #adb5bd; border-style: dashed; font-weight: 700; }
+#onGo:disabled { opacity: .45; cursor: default; }
+#onMsg { min-height: 1.2em; margin: 8px 0 0; font-weight: 800; color: #2b9348; }
+#onMsg.bad { color: #d00000; }
+body.pvp #bNade, body.pvp #bItem, body.pvp #nades { display: none !important; }
+@media (max-height: 480px) {
+  #online .sub { font-size: 12px; margin-bottom: 4px; } #online h2 { font-size: 24px; margin-bottom: 2px; }
+  #onCodeBig { font-size: 32px; } .onRow { margin: 4px 0; } #online input { font-size: 15px; padding: 4px 8px; }
+  #onPlayers { margin: 6px 0 2px; } #onPlayers li { padding: 3px 8px; min-width: 100px; font-size: 14px; }
+}
