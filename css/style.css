@@ -261,3 +261,58 @@ body.pvp #bNade, body.pvp #bItem, body.pvp #nades { display: none !important; }
   #onCodeBig { font-size: 32px; } .onRow { margin: 4px 0; } #online input { font-size: 15px; padding: 4px 8px; }
   #onPlayers { margin: 6px 0 2px; } #onPlayers li { padding: 3px 8px; min-width: 100px; font-size: 14px; }
 }
+
+/* ---------- Cuenta y perfil ---------- */
+body.account-open #gear { display: none; }
+#account { z-index: 30; background: radial-gradient(ellipse at 50% 30%, #7cc6ff 0%, #3a86ff 60%, #2457b8 100%); }
+#profile { z-index: 14; }
+#account .panel, #profile .panel { max-width: 540px; }
+.accTop { display: flex; gap: 16px; align-items: center; justify-content: center; flex-wrap: wrap; }
+.accBig { width: 92px; height: 92px; flex: none; border-radius: 22px; display: flex; align-items: center; justify-content: center; font-size: 56px; border: 4px solid #fff; box-shadow: 0 5px 0 rgba(0,0,0,.18); background: #3a86ff; }
+.accNameBox { text-align: left; }
+.accNameBox label { font-weight: 800; }
+.accNameBox .onRow { justify-content: flex-start; margin: 4px 0; flex-wrap: nowrap; }
+#account input { font: inherit; font-weight: 800; font-size: 20px; border: 3px solid #dee2e6; border-radius: 12px; padding: 6px 10px; color: #2b2d42; width: 220px; max-width: 58vw; user-select: text; -webkit-user-select: text; touch-action: manipulation; }
+#account input:focus { border-color: #3a86ff; outline: none; }
+#account .help { margin: 2px 0; }
+.avPick, .colPick { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
+.avPick button { width: 52px; height: 52px; border-radius: 14px; border: 3px solid #dee2e6; background: #fff; font-size: 30px; padding: 0; cursor: pointer; touch-action: manipulation; }
+.avPick button.sel { border-width: 4px; background: #fff7d6; transform: scale(1.08); }
+.colPick button { width: 38px; height: 38px; border-radius: 50%; border: 3px solid #fff; box-shadow: 0 0 0 2px #dee2e6; padding: 0; cursor: pointer; touch-action: manipulation; }
+.colPick button.sel { box-shadow: 0 0 0 4px #2b2d42; }
+#accMsg { color: #ef233c; font-weight: 800; min-height: 1.2em; margin: 6px 0 0; }
+#meChip {
+  position: absolute; top: 8px; left: max(14px, env(safe-area-inset-left)); display: flex; align-items: center; gap: 8px;
+  background: rgba(20,20,40,.5); border: 3px solid rgba(255,255,255,.7); border-radius: 999px; padding: 4px 14px 4px 4px;
+  color: #fff; font: inherit; cursor: pointer; touch-action: manipulation; text-align: left;
+}
+#meChip:active { background: rgba(255,210,63,.6); }
+.av { display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px; border-radius: 50%; font-size: 24px; background: #3a86ff; flex: none; }
+#meChip .who b { display: block; font-size: 16px; line-height: 1.1; text-shadow: 0 2px 0 rgba(0,0,0,.3); }
+#meChip .who small { display: block; font-size: 11px; font-weight: 700; opacity: .85; }
+.onMe { display: flex; align-items: center; justify-content: center; gap: 8px; font-weight: 800; margin: 6px 0; }
+.onMe .av { width: 34px; height: 34px; font-size: 20px; }
+#onPlayers .av { width: 24px; height: 24px; font-size: 15px; background: transparent; margin-right: 4px; }
+.profCard { display: flex; gap: 14px; align-items: center; border: 4px solid #3a86ff; border-radius: 18px; padding: 10px; text-align: left; background: linear-gradient(135deg, #fff, #eef4ff); }
+.profName { font-size: 26px; font-weight: 900; color: #2b2d42; word-break: break-word; }
+.profId { font-weight: 700; color: #555; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.profId b { letter-spacing: 1px; color: #2b2d42; user-select: text; -webkit-user-select: text; }
+.onBtn.mini { font-size: 13px; padding: 4px 10px; box-shadow: 0 3px 0 #2457b8; }
+.profTag { display: inline-block; margin-top: 4px; font-size: 12px; font-weight: 800; color: #fff; background: #8d99ae; border-radius: 999px; padding: 2px 10px; }
+.profStats { display: flex; gap: 8px; margin: 10px 0; }
+.profStats div { flex: 1; background: #f1f3f5; border-radius: 12px; padding: 6px; font-size: 12px; font-weight: 700; color: #6c757d; }
+.profStats b { display: block; font-size: 22px; color: #2b2d42; }
+@media (max-height: 480px) {
+  .accBig { width: 64px; height: 64px; font-size: 38px; border-radius: 16px; }
+  #account h2, #profile h2 { font-size: 22px; margin-bottom: 0; }
+  .avPick button { width: 42px; height: 42px; font-size: 24px; }
+  .colPick button { width: 30px; height: 30px; }
+  .profName { font-size: 20px; }
+}
+@media (max-height: 480px) {
+  #account .sub, #account .group .label { display: none; }
+  #account .group { margin: 4px 0; }
+  #account input { font-size: 16px; padding: 4px 8px; }
+  #accMsg { margin: 2px 0 0; min-height: 1em; font-size: 13px; }
+  #accNote { font-size: 11px; }
+}

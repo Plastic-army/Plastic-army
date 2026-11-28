@@ -3140,6 +3140,7 @@
       const won = teamAlive(P.team);
       $('overTitle').textContent = won ? (duo ? '¡GANÓ TU DÚO!' : '¡GANASTE LA BATALLA CAMPAL!') : `Quedaste ${P.place}º de ${teamCount()}${duo ? ' dúos' : ''}`;
       $('overTitle').style.color = won ? '#e0a800' : '#3a86ff';
+      accAddGame(won, P.kills);
       $('overStats').innerHTML = `Mapa: <b>${curMap.name}</b> · ${duo ? 'Dúos' : 'Solo'} · Tus eliminaciones: <b>${P.kills}</b>` + (won ? (duo ? '<br>¡Tu equipo fue el último en pie!' : '<br>¡Fuiste el último soldadito en pie!') : killerName ? `<br>Te eliminó <b>${killerName}</b>` : '');
       ui.over.classList.remove('hidden'); ui.touch.classList.add('hidden');
       sfx(won ? 'win' : 'lose');
@@ -3151,6 +3152,7 @@
     const winner = score.indexOf(Math.max(...score)), won = winner === 0;
     $('overTitle').textContent = won ? '¡VICTORIA AZUL!' : 'Ganó el equipo ' + TEAM_NAME[winner];
     $('overTitle').style.color = TEAM_HEX[winner];
+    accAddGame(won, P.kills);
     const order = TEAM_NAME.map((n, t) => t).sort((a, b) => score[b] - score[a]);
     $('overStats').innerHTML = order.map((t, i) => `${i + 1}º <b style="color:${TEAM_HEX[t]}">${TEAM_NAME[t]}</b> ${score[t]}`).join(' · ') +
       `<br>Tus eliminaciones: <b>${P.kills}</b> · Veces que caíste: <b>${P.deaths}</b>`;
@@ -3189,12 +3191,139 @@
     if (e.target.id === 'mapBack' || e.target === $('mapPick')) $('mapPick').classList.add('hidden');
   });
   showModePick();
+  // ------------------------------------------------------------------
+  // Cuenta del jugador (por ahora solo de invitado, guardada en este aparato).
+  // Tiene un ID de 10 números para compartir: más adelante sirve para agregar amigos y jugar online.
+  // ------------------------------------------------------------------
+  const ACC_KEY = 'plasticArmy.account.v1';
+  const AVATARS = ['🧸', '🦖', '🚀', '🤖', '🐸', '🦊', '🐼', '⭐'];
+  const ACC_COLORS = ['#3a86ff', '#ef233c', '#2fb344', '#ffbe0b', '#9b5de5', '#ff6fb5', '#00bbf9', '#fb8500'];
+  // Filtro de nombres (para todas las edades). Se compara sin tildes, sin letras repetidas y pasando 4→a, 3→e, 0→o, etc.
+  const BAD_PARTS = ['pelotud', 'bolud', 'forro', 'conchetu', 'concha', 'verga', 'mierda', 'trolo', 'garch', 'chupala', 'chupame', 'pajer', 'pendej', 'gilipol', 'cabron', 'marica',
+    'hijodeput', 'putit', 'putaso', 'putazo', 'puton', 'cagon', 'ortiv', 'sorete', 'mogol', 'retrasad', 'imbecil', 'estupid', 'idiota', 'tarad', 'fuck', 'shit', 'bitch', 'pussy', 'nigg', 'nazi',
+    'hitler', 'porno', 'cocain', 'droga', 'matate', 'suicid', 'violad', 'admin', 'moderador', 'dybau'];
+  const BAD_WORDS = ['puta', 'puto', 'putas', 'putos', 'pt', 'ctm', 'hdp', 'lpm', 'lpmqlp', 'culo', 'culos', 'pija', 'pene', 'teta', 'tetas', 'coger', 'cogi', 'sex', 'sexo', 'gil', 'gila', 'tonto', 'tonta',
+    'boba', 'bobo', 'dick', 'cock', 'ass', 'kys', 'staff', 'tu', 'yo'];
+  const LEET = { 0: 'o', 1: 'i', 3: 'e', 4: 'a', 5: 's', 7: 't', 8: 'b', '@': 'a', $: 's', '!': 'i' };
+  function nameProblem(raw) {
+    const n = String(raw || '').replace(/\s+/g, ' ').trim();
+    if (n.length < 3) return 'Tu nombre tiene que tener por lo menos 3 letras.';
+    if (n.length > 14) return 'Tu nombre puede tener hasta 14 letras.';
+    if (!/^[\p{L}\p{N} _.\-]+$/u.test(n)) return 'Usa solo letras, números, espacios, _ o -.';
+    if (!/\p{L}/u.test(n)) return 'Tu nombre tiene que tener alguna letra.';
+    if (/\d{6,}/.test(n)) return 'No pongas números largos (como un teléfono). ¡Cuida tus datos!';
+    const base = n.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[0-9@$!]/g, (c) => LEET[c] || c).replace(/(.)\1+/g, '$1');
+    const joined = base.replace(/[^a-zñ]/g, ''), words = base.split(/[^a-zñ]+/).filter(Boolean);
+    if (BAD_PARTS.some((w) => joined.includes(w)) || words.some((w) => BAD_WORDS.includes(w)) || BAD_WORDS.includes(joined)) return 'Ese nombre no se puede usar. ¡Elige otro más copado!';
+    return '';
+  }
+  const tidyName = (n) => String(n || '').replace(/\s+/g, ' ').trim();
+  function newPlayerId() {
+    const d = new Uint32Array(3);
+    try { crypto.getRandomValues(d); } catch (e) { for (let i = 0; i < 3; i++) d[i] = (Math.random() * 4294967296) >>> 0; }
+    return String(1 + (d[0] % 9)) + String(d[1] % 100000).padStart(5, '0') + String(d[2] % 10000).padStart(4, '0');
+  }
+  let account = (() => {
+    try {
+      const a = JSON.parse(localStorage.getItem(ACC_KEY) || 'null');
+      if (a && /^\d{10}$/.test(a.id) && !nameProblem(a.name)) {
+        a.av = clamp(+a.av | 0, 0, AVATARS.length - 1); a.col = clamp(+a.col | 0, 0, ACC_COLORS.length - 1);
+        a.stats = Object.assign({ games: 0, wins: 0, kills: 0 }, a.stats); if (!Array.isArray(a.friends)) a.friends = [];
+        return a;
+      }
+    } catch (e) { /* sin cuenta */ }
+    return null;
+  })();
+  function saveAccount() { try { localStorage.setItem(ACC_KEY, JSON.stringify(account)); } catch (e) { /* sin guardado */ } }
+  const accUI = { box: $('account'), name: $('accName'), msg: $('accMsg'), avs: $('accAvs'), cols: $('accCols'), big: $('accBig') };
+  let accDraft = { av: 0, col: 0 }, accEditing = false, afterAccount = null;
+  accUI.avs.innerHTML = AVATARS.map((a, i) => `<button data-i="${i}" aria-label="Avatar ${i + 1}">${a}</button>`).join('');
+  accUI.cols.innerHTML = ACC_COLORS.map((c, i) => `<button data-i="${i}" style="background:${c}" aria-label="Color ${i + 1}"></button>`).join('');
+  function paintAccDraft() {
+    accUI.big.textContent = AVATARS[accDraft.av]; accUI.big.style.background = ACC_COLORS[accDraft.col];
+    [...accUI.avs.children].forEach((b, i) => { b.classList.toggle('sel', i === accDraft.av); b.style.borderColor = i === accDraft.av ? ACC_COLORS[accDraft.col] : ''; });
+    [...accUI.cols.children].forEach((b, i) => b.classList.toggle('sel', i === accDraft.col));
+  }
+  function randomName() {
+    for (let k = 0; k < 30; k++) { const n = pick(BOT_RANKS) + ' ' + pick(BOT_NOUNS); if (n.length <= 14 && !nameProblem(n)) return n; }
+    return 'Soldadito ' + ((Math.random() * 900 + 100) | 0);
+  }
+  function openAccount(edit) {
+    accEditing = !!edit && !!account;
+    accDraft = accEditing ? { av: account.av, col: account.col } : { av: (Math.random() * AVATARS.length) | 0, col: (Math.random() * ACC_COLORS.length) | 0 };
+    accUI.name.value = accEditing ? account.name : (cfg.name && !nameProblem(cfg.name) && cfg.name !== 'Soldadito' ? cfg.name : '');
+    accUI.msg.textContent = '';
+    $('accGo').textContent = accEditing ? 'GUARDAR' : 'JUGAR COMO INVITADO';
+    $('accCancel').classList.toggle('hidden', !accEditing);
+    $('accNote').classList.toggle('hidden', accEditing);
+    accUI.box.querySelector('h2').textContent = accEditing ? 'Editar perfil' : '¡Crea tu soldadito!';
+    paintAccDraft();
+    accUI.box.classList.remove('hidden'); document.body.classList.add('account-open');
+  }
+  function closeAccount() { accUI.box.classList.add('hidden'); document.body.classList.remove('account-open'); }
+  function submitAccount() {
+    initAudio();
+    const name = tidyName(accUI.name.value), bad = nameProblem(name);
+    if (bad) { accUI.msg.textContent = bad; sfx('swap'); accUI.name.focus(); return; }
+    if (!account) account = { v: 1, id: newPlayerId(), guest: true, created: Date.now(), friends: [], stats: { games: 0, wins: 0, kills: 0 } };
+    Object.assign(account, { name, av: accDraft.av, col: accDraft.col });
+    cfg.name = name; saveCfg(); saveAccount();
+    net.name = name;
+    closeAccount(); paintMe(); sfx('kill');
+    if (accEditing) openProfile();
+    else showBanner('¡BIENVENIDO, ' + name.toUpperCase() + '!');
+    accEditing = false;
+    const go = afterAccount; afterAccount = null; if (go) go();
+  }
+  accUI.avs.addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) { initAudio(); sfx('swap'); accDraft.av = +b.dataset.i; paintAccDraft(); } });
+  accUI.cols.addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) { initAudio(); sfx('swap'); accDraft.col = +b.dataset.i; paintAccDraft(); } });
+  $('accDice').addEventListener('click', () => { initAudio(); sfx('swap'); accUI.name.value = randomName(); accUI.msg.textContent = ''; });
+  accUI.name.addEventListener('input', () => { accUI.msg.textContent = ''; });
+  accUI.name.addEventListener('keydown', (e) => { if (e.key === 'Enter') submitAccount(); });
+  $('accGo').addEventListener('click', submitAccount);
+  $('accCancel').addEventListener('click', () => { closeAccount(); accEditing = false; openProfile(); });
+  // Chip con tu avatar arriba a la izquierda del lobby, y la ventana de perfil
+  function paintMe() {
+    if (!account) return;
+    $('meAv').textContent = AVATARS[account.av]; $('meAv').style.background = ACC_COLORS[account.col];
+    $('meName').textContent = account.name; $('meId').textContent = 'ID ' + account.id;
+  }
+  function openProfile() {
+    if (!account) return;
+    $('profAv').textContent = AVATARS[account.av]; $('profAv').style.background = ACC_COLORS[account.col];
+    $('profCard').style.borderColor = ACC_COLORS[account.col];
+    $('profName').textContent = account.name; $('profId').textContent = account.id; $('profCopy').textContent = '📋 Copiar';
+    const st = account.stats;
+    $('profStats').innerHTML = `<div><b>${st.games}</b>Partidas</div><div><b>${st.wins}</b>Victorias</div><div><b>${st.kills}</b>Eliminaciones</div>`;
+    $('profile').classList.remove('hidden'); document.body.classList.add('account-open');
+  }
+  function closeProfile() { $('profile').classList.add('hidden'); document.body.classList.remove('account-open'); }
+  $('meChip').addEventListener('click', () => { initAudio(); sfx('swap'); openProfile(); });
+  $('profDone').addEventListener('click', closeProfile);
+  $('profile').addEventListener('click', (e) => { if (e.target === $('profile')) closeProfile(); });
+  $('profEdit').addEventListener('click', () => { closeProfile(); openAccount(true); });
+  $('profCopy').addEventListener('click', async () => {
+    const t = account.id;
+    let ok = false;
+    try { await navigator.clipboard.writeText(t); ok = true; } catch (e) { /* sin portapapeles */ }
+    $('profCopy').textContent = ok ? '✔ Copiado' : t;
+  });
+  function accAddGame(won, kills) {
+    if (!account) return;
+    account.stats.games++; if (won) account.stats.wins++; account.stats.kills += Math.max(0, +kills | 0);
+    saveAccount();
+  }
+  // Sin cuenta, lo primero después de la pantalla de carga es crearla (obligatorio)
+  if (account) { paintMe(); if (!cfg.name || cfg.name !== account.name) { cfg.name = account.name; saveCfg(); } }
+  else openAccount(false);
+
   // Link de una sala (…?sala=CODIGO): abre directo la ventana para entrar
   {
     const q = new URLSearchParams(location.search), sala = q.get('sala');
     if (sala) {
       cfg.mode = 'pvp'; showModePick();
-      setTimeout(() => openOnline(sala.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5)), 0);
+      const code = sala.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5);
+      if (account) setTimeout(() => openOnline(code), 0); else afterAccount = () => openOnline(code); // primero la cuenta
       q.delete('sala');
       try { history.replaceState(null, '', location.pathname + (q.toString() ? '?' + q : '')); } catch (e) { /* nada */ }
     }
@@ -3310,7 +3439,9 @@
   const CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
   const OFFLINE_TXT = '📡 No tienes internet. Para jugar online tienes que estar conectado.';
   const escName = (n) => String(n == null ? '' : n).replace(/[<>&"'`]/g, '');
-  const cleanName = (n) => escName(n).trim().slice(0, 14) || 'Soldadito';
+  const cleanName = (n) => { const t = tidyName(escName(n)).slice(0, 14); return t && !nameProblem(t) ? t : 'Soldadito'; };
+  const avIdx = (a) => clamp(num(a) | 0, 0, AVATARS.length - 1);
+  const pidOk = (id) => (/^\d{10}$/.test(String(id)) ? String(id) : '');
   const num = (v, d = 0) => (Number.isFinite(+v) ? +v : d);
   const r2 = (v) => Math.round(v * 100) / 100, r3 = (v) => Math.round(v * 1000) / 1000;
   const netNow = () => performance.now() / 1000;
@@ -3372,7 +3503,9 @@
   function openOnline(code) {
     initAudio();
     onUI.box.classList.remove('hidden');
-    $('onName').value = net.name || cfg.name || ('Soldadito' + ((Math.random() * 90 + 10) | 0));
+    if (!account) { afterAccount = () => openOnline(code); openAccount(false); return; }
+    net.name = account.name;
+    $('onAv').textContent = AVATARS[account.av]; $('onAv').style.background = ACC_COLORS[account.col]; $('onMeName').textContent = account.name;
     if (code) $('onCode').value = code;
     showOnlineView();
     if (!net.on) onMsg(navigator.onLine === false ? OFFLINE_TXT : '', navigator.onLine === false);
@@ -3389,7 +3522,7 @@
     $('onLink').value = roomLink();
     $('onPlayers').innerHTML = [0, 1, 2].map((slot) => {
       const p = net.players.find((q) => q.s === slot);
-      return p ? `<li style="border-color:${PVP_COLORS[slot]}"><i style="background:${PVP_COLORS[slot]}"></i>${escName(p.n)}${slot === net.slot ? ' (tú)' : ''}${slot === 0 ? ' 👑' : ''}</li>`
+      return p ? `<li style="border-color:${PVP_COLORS[slot]}"><i style="background:${PVP_COLORS[slot]}"></i><span class="av">${AVATARS[avIdx(p.a)]}</span>${escName(p.n)}${slot === net.slot ? ' (tú)' : ''}${slot === 0 ? ' 👑' : ''}</li>`
         : '<li class="empty"><i></i>Esperando jugador…</li>';
     }).join('');
     const n = net.players.length;
@@ -3400,7 +3533,7 @@
       : (net.inMatch ? 'Entrando a la partida…' : 'Esperando que el creador de la sala apriete EMPEZAR…');
   }
   const needNet = () => { if (navigator.onLine === false) { onMsg(OFFLINE_TXT, true); return false; } return true; };
-  const takeName = () => { net.name = cfg.name = cleanName($('onName').value); $('onName').value = net.name; saveCfg(); };
+  const takeName = () => { net.name = account ? account.name : cleanName(cfg.name); }; // el nombre sale de tu cuenta
 
   async function netCreate() {
     if (net.busy || net.on || !needNet()) return;
@@ -3413,7 +3546,7 @@
       peer.on('open', () => {
         clearTimeout(to);
         if (!net.busy) { peer.destroy(); return; } // ya se había rendido
-        Object.assign(net, { on: true, host: true, peer, conn: null, code, slot: 0, players: [{ s: 0, n: net.name }], inMatch: false, ended: false, busy: false, lastRx: netNow() });
+        Object.assign(net, { on: true, host: true, peer, conn: null, code, slot: 0, players: [{ s: 0, n: net.name, a: account ? account.av : 0, id: account ? account.id : '' }], inMatch: false, ended: false, busy: false, lastRx: netNow() });
         net.conns.clear();
         onMsg(''); showOnlineView();
       });
@@ -3444,7 +3577,7 @@
     peer.on('error', (err) => { if (net.peer !== peer) fail(netErrText(err)); });
     peer.on('open', () => {
       const c = peer.connect(NET_PREFIX + code, { reliable: true, serialization: 'json' });
-      c.on('open', () => c.send({ t: 'hello', n: net.name, v: 1 }));
+      c.on('open', () => c.send({ t: 'hello', n: net.name, a: account ? account.av : 0, id: account ? account.id : '', v: 1 }));
       c.on('data', (d) => {
         if (net.conn !== c) {
           if (d && d.t === 'full') { fail('La sala está llena (ya hay 3 jugadores).'); return; }
@@ -3487,7 +3620,7 @@
       const slot = freeSlot();
       if (slot < 0) { try { c.send({ t: 'full' }); } catch (e) { /* nada */ } setTimeout(() => c.close(), 500); return; }
       c.slot = slot; net.conns.set(slot, c);
-      net.players.push({ s: slot, n: cleanName(d.n) });
+      net.players.push({ s: slot, n: cleanName(d.n), a: avIdx(d.a), id: pidOk(d.id) });
       applyRoster(net.players);
       c.send({ t: 'welcome', s: slot, pl: net.players, im: net.inMatch ? 1 : 0, ks: killsArr() });
       hostBroadcast({ t: 'roster', pl: net.players }, slot);
@@ -3567,7 +3700,7 @@
   }
   function applyRoster(pl) {
     if (!Array.isArray(pl)) return;
-    net.players = pl.filter((p) => p && Number.isInteger(p.s) && p.s >= 0 && p.s < PVP_MAX).map((p) => ({ s: p.s, n: cleanName(p.n) }));
+    net.players = pl.filter((p) => p && Number.isInteger(p.s) && p.s >= 0 && p.s < PVP_MAX).map((p) => ({ s: p.s, n: cleanName(p.n), a: avIdx(p.a), id: pidOk(p.id) }));
     if (mode === 'pvp' && state !== 'menu') {
       const want = new Set(net.players.map((p) => p.s));
       for (const [slot, s] of [...pvpSol]) if (s !== P && !want.has(slot)) { addNote(s, 'se fue de la sala'); removeRemote(slot); }
@@ -3663,6 +3796,7 @@
     const list = [...pvpSol.values()].sort((a, b) => b.kills - a.kills);
     $('overTitle').textContent = won ? '¡GANASTE!' : w ? '¡Ganó ' + escName(w.name) + '!' : 'Se terminó la partida';
     $('overTitle').style.color = won ? '#e0a800' : w ? w.hex : '#3a86ff';
+    accAddGame(won, P.kills);
     $('overStats').innerHTML = (d.alone ? 'Los demás jugadores se fueron de la sala.<br>' : '') +
       list.map((s, i) => `${i + 1}º <b style="color:${s.hex}">${s === P ? 'Tú' : escName(s.name)}</b> ${s.kills}`).join(' · ') + `<br>Veces que caíste: <b>${P.deaths}</b>`;
     $('again').textContent = 'Volver a la sala';

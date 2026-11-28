@@ -119,6 +119,7 @@
       </nav>
     </div>
     <section id="tabInicio" class="tabpage">
+      <button id="meChip" aria-label="Mi perfil"><span class="av" id="meAv">🧸</span><span class="who"><b id="meName">Soldadito</b><small id="meId">ID</small></span></button>
       <div id="modePick">
         <div class="mpTitle">ELEGIR MODO</div>
         <div class="mpCards">
@@ -157,7 +158,7 @@
       <h2>PvP online</h2>
       <p class="sub">1 contra 1 contra 1 en la zona de cubos. Cada uno con <b>rifle</b> y <b>escopeta</b>. Gana el primero en llegar a <b>10</b> eliminaciones. Necesitas internet.</p>
       <div id="onStart">
-        <div class="onRow"><label for="onName">Tu nombre</label><input id="onName" maxlength="14" autocomplete="off" spellcheck="false"></div>
+        <div class="onMe">Juegas como <span class="av" id="onAv">🧸</span><b id="onMeName">Soldadito</b></div>
         <button id="onCreate" class="cta">Crear sala</button>
         <div class="onOr">o entra a la sala de un amigo</div>
         <div class="onRow"><input id="onCode" class="code" placeholder="CÓDIGO" maxlength="5" autocomplete="off" autocapitalize="characters" spellcheck="false"><button id="onJoin" class="onBtn">Unirse</button></div>
@@ -173,6 +174,49 @@
       </div>
       <p id="onMsg"></p>
       <button id="onBack" class="small">Salir</button>
+    </div>
+  </div>
+
+  <!-- Crear la cuenta (obligatorio la primera vez, por ahora solo como invitado) -->
+  <div id="account" class="overlay hidden">
+    <div class="panel">
+      <h2>¡Crea tu soldadito!</h2>
+      <p class="sub">Elige cómo te van a ver los demás jugadores.</p>
+      <div class="accTop">
+        <div class="accBig" id="accBig">🧸</div>
+        <div class="accNameBox">
+          <label for="accName">Nombre de usuario</label>
+          <div class="onRow"><input id="accName" maxlength="14" autocomplete="off" spellcheck="false" placeholder="Tu nombre"><button id="accDice" class="onBtn" title="Nombre al azar" aria-label="Nombre al azar">🎲</button></div>
+          <p class="help" id="accRule">De 3 a 14 letras o números. Sin malas palabras ni datos tuyos.</p>
+        </div>
+      </div>
+      <div class="group"><div class="label">Avatar</div><div class="avPick" id="accAvs"></div></div>
+      <div class="group"><div class="label">Color favorito</div><div class="colPick" id="accCols"></div></div>
+      <p id="accMsg" class="bad"></p>
+      <button id="accGo" class="cta">JUGAR COMO INVITADO</button>
+      <p class="help" id="accNote">Tu cuenta de invitado se guarda en este aparato. No hace falta mail ni contraseña. Si borras los datos del navegador, se pierde.</p>
+      <button id="accCancel" class="small hidden">Cancelar</button>
+    </div>
+  </div>
+
+  <!-- Perfil del jugador -->
+  <div id="profile" class="overlay hidden">
+    <div class="panel">
+      <div class="profCard" id="profCard">
+        <div class="accBig" id="profAv">🧸</div>
+        <div class="profInfo">
+          <div class="profName" id="profName">Soldadito</div>
+          <div class="profId">ID: <b id="profId">0000000000</b> <button id="profCopy" class="onBtn mini">📋 Copiar</button></div>
+          <div class="profTag">Cuenta de invitado</div>
+        </div>
+      </div>
+      <div class="profStats" id="profStats"></div>
+      <div class="group">
+        <div class="label">👥 Amigos</div>
+        <p class="help">Muy pronto vas a poder agregar amigos con su ID. Pásale tu ID a tus amigos para que te encuentren.</p>
+      </div>
+      <button id="profEdit" class="small">✏️ Cambiar nombre, avatar o color</button>
+      <button id="profDone" class="cta">Listo</button>
     </div>
   </div>
 
