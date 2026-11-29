@@ -2683,15 +2683,28 @@
   const bindOf = (id) => { const b = cfg.keys[id]; return Array.isArray(b) && b.length === 2 ? b : KEY_DEFAULT[id]; };
   const MOUSE_BIT = { Mouse0: 1, Mouse2: 2, Mouse1: 4, Mouse3: 8, Mouse4: 16 };
   let mouseMask = 0;
-  const codeHeld = (c) => !!c && (c in MOUSE_BIT ? (mouseMask & MOUSE_BIT[c]) !== 0 : !!keys[c]);
-  const held = (id) => bindOf(id).some(codeHeld);
-  const actionOf = (code) => { for (const [id] of ACTIONS) if (bindOf(id).includes(code)) return id; return null; };
+  // Joystick (control de consola): palanca izq. mueve, palanca der. apunta, y cada acción tiene un botón.
+  // Los botones se guardan como Pad0…Pad16 (orden estándar: A B X Y LB RB LT RT Select Start L3 R3 cruceta Home).
+  const PAD_DEFAULT = { jump: 'Pad0', crouch: 'Pad1', reload: 'Pad2', next: 'Pad3', nade: 'Pad4', item: 'Pad5', aim: 'Pad6', fire: 'Pad7',
+    sprint: 'Pad10', pause: 'Pad9', w1: 'Pad12', w2: 'Pad15', w3: 'Pad13', w4: 'Pad14' };
+  const PAD_ACTIONS = ACTIONS.filter(([id]) => !['up', 'down', 'left', 'right'].includes(id));
+  if (!cfg.pad || typeof cfg.pad !== 'object') cfg.pad = {};
+  const padOf = (id) => (typeof cfg.pad[id] === 'string' ? cfg.pad[id] : PAD_DEFAULT[id] || '');
+  const pad = { btn: [], ax: [0, 0, 0, 0], name: '', on: false };
+  const codeHeld = (c) => !!c && (c in MOUSE_BIT ? (mouseMask & MOUSE_BIT[c]) !== 0 : c.startsWith('Pad') ? !!pad.btn[+c.slice(3)] : !!keys[c]);
+  const held = (id) => bindOf(id).some(codeHeld) || codeHeld(padOf(id));
+  const actionOf = (code) => {
+    for (const [id] of ACTIONS) if (code.startsWith('Pad') ? padOf(id) === code : bindOf(id).includes(code)) return id;
+    return null;
+  };
   const KEY_NAMES = {
     Mouse0: 'Clic izq.', Mouse1: 'Clic rueda', Mouse2: 'Clic der.', Mouse3: 'Ratón atrás', Mouse4: 'Ratón adelante',
     Space: 'Espacio', ShiftLeft: 'Shift', ShiftRight: 'Shift der.', ControlLeft: 'Ctrl', ControlRight: 'Ctrl der.',
     AltLeft: 'Alt', AltRight: 'Alt der.', Tab: 'Tab', Enter: 'Enter', Backspace: 'Borrar', CapsLock: 'Mayús',
     ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→', Backquote: 'º', Minus: '\'', Equal: '¡',
     BracketLeft: '`', BracketRight: '+', Semicolon: 'Ñ', Quote: '´', Backslash: 'ç', Comma: ',', Period: '.', Slash: '-',
+    Pad0: 'A', Pad1: 'B', Pad2: 'X', Pad3: 'Y', Pad4: 'LB', Pad5: 'RB', Pad6: 'LT', Pad7: 'RT', Pad8: 'Select', Pad9: 'Start',
+    Pad10: 'L3', Pad11: 'R3', Pad12: 'Cruz ↑', Pad13: 'Cruz ↓', Pad14: 'Cruz ←', Pad15: 'Cruz →', Pad16: 'Home',
     IntlBackslash: '<', Insert: 'Insert', Delete: 'Supr', Home: 'Inicio', End: 'Fin', PageUp: 'RePág', PageDown: 'AvPág'
   };
   function keyLabel(c) {
@@ -2728,6 +2741,28 @@
   });
   addEventListener('keyup', (e) => { keys[e.code] = false; syncHeld(); });
   addEventListener('blur', () => { for (const k in keys) keys[k] = false; mouseMask = 0; mouseDown = false; aimDown = false; });
+  // Joystick: el navegador no avisa cuando se aprieta un botón, así que lo leemos en cada cuadro
+  const DEAD = 0.18;
+  const dz = (v) => (Math.abs(v) < DEAD ? 0 : Math.sign(v) * (Math.abs(v) - DEAD) / (1 - DEAD));
+  addEventListener('gamepadconnected', (e) => { showBanner('🎮 Control conectado'); pad.name = e.gamepad.id; if (typeof paintPad === 'function') paintPad(); });
+  addEventListener('gamepaddisconnected', () => { pad.on = false; pad.btn = []; pad.ax = [0, 0, 0, 0]; syncHeld(); showBanner('🎮 Control desconectado'); if (typeof paintPad === 'function') paintPad(); });
+  function pollPad() {
+    let gp = null;
+    try { for (const g of (navigator.getGamepads ? navigator.getGamepads() : [])) if (g && g.connected) { gp = g; break; } } catch (e) { /* sin joystick */ }
+    if (!gp) { if (pad.on) { pad.on = false; pad.btn = []; pad.ax = [0, 0, 0, 0]; syncHeld(); } return; }
+    if (!pad.on) { pad.on = true; pad.name = gp.id; if (typeof paintPad === 'function') paintPad(); }
+    const was = pad.btn;
+    pad.btn = gp.buttons.map((b) => (typeof b === 'object' ? b.pressed || b.value > 0.5 : b > 0.5));
+    pad.ax = [0, 1, 2, 3].map((i) => dz(gp.axes[i] || 0));
+    for (let i = 0; i < pad.btn.length; i++) {
+      if (!pad.btn[i] || was[i]) continue;
+      const code = 'Pad' + i;
+      if (keyWait) { if (keyWait.kind === 'pad') setKey(code); continue; }
+      if (state === 'playing') { const id = actionOf(code); if (id) pressAction(id); }
+      else if (state === 'paused' && padOf('pause') === code && settingsUI.classList.contains('hidden')) { initAudio(); resume(); }
+    }
+    syncHeld();
+  }
   // Ratón: escuchamos pointer y mouse a la vez y leemos qué botones están apretados,
   // así un clic perdido (o apretar los dos botones juntos) no deja el disparo trabado.
   const syncButtons = (e) => {
@@ -2945,6 +2980,17 @@
     if (held('down')) mz -= 1;
     if (held('right')) mx += 1;
     if (held('left')) mx -= 1;
+    if (pad.on) {
+      // palanca izquierda: moverse · palanca derecha: apuntar (igual que el joystick de la pantalla)
+      mx += pad.ax[0]; mz -= pad.ax[1];
+      const rx = pad.ax[2], ry = pad.ax[3];
+      if (rx || ry) {
+        const curve = (v) => Math.sign(v) * Math.pow(Math.abs(v), 1.7);
+        const zoom = aimDown && curDef().zoom ? 0.4 : 1;
+        P.yaw += curve(rx) * 3.4 * cfg.sens * zoom * dt;
+        P.pitch = clamp(P.pitch + curve(ry) * 2.2 * cfg.sens * zoom * dt, -1.45, 1.45);
+      }
+    }
     if (touchMode) {
       mx += sticks.L.x; mz -= sticks.L.y;
       // Joystick derecho: mientras lo mantienes inclinado la mira gira (más lejos del centro = más rápido)
@@ -3957,7 +4003,7 @@
     settingsUI.classList.remove('hidden'); document.body.classList.add('settings-open');
   }
   function closeSettings() {
-    if (keyWait) { keyWait = null; paintKeys(); }
+    if (keyWait) { keyWait = null; paintKeys(); paintPad(); }
     settingsUI.classList.add('hidden'); document.body.classList.remove('settings-open');
     if (settingsFromPlay && state === 'paused') { initAudio(); resume(); }
     settingsFromPlay = false;
@@ -3983,11 +4029,19 @@
 
   // Cambiar teclas (compu): tocas un casillero y apretás la tecla o el botón del ratón que quieras
   let keyWait = null, eatClick = false;
+  const isWait = (kind, id, slot) => !!keyWait && keyWait.kind === kind && keyWait.id === id && keyWait.slot === slot;
+  function paintPad() {
+    $('padList').innerHTML = PAD_ACTIONS.map(([id, name]) => {
+      const c = padOf(id), w = isWait('pad', id, 0);
+      return `<div class="keyRow"><span>${name}</span><button data-act="${id}" class="${w ? 'wait' : ''}${c ? '' : ' empty'}">${w ? 'Apretá…' : keyLabel(c)}</button></div>`;
+    }).join('');
+    $('padState').textContent = pad.on ? '🎮 Conectado: ' + pad.name.replace(/\s*\(.*\)\s*$/, '').slice(0, 40) : 'Conectá un control (por cable o Bluetooth) y apretá cualquier botón.';
+  }
   function paintKeys() {
     $('keyList').innerHTML = ACTIONS.map(([id, name]) => {
       const b = bindOf(id);
       return `<div class="keyRow"><span>${name}</span>` + [0, 1].map((i) =>
-        `<button data-act="${id}" data-slot="${i}" class="${keyWait && keyWait.id === id && keyWait.slot === i ? 'wait' : ''}${b[i] ? '' : ' empty'}">${keyWait && keyWait.id === id && keyWait.slot === i ? 'Apretá…' : keyLabel(b[i])}</button>`).join('') + '</div>';
+        `<button data-act="${id}" data-slot="${i}" class="${isWait('key', id, i) ? 'wait' : ''}${b[i] ? '' : ' empty'}">${isWait('key', id, i) ? 'Apretá…' : keyLabel(b[i])}</button>`).join('') + '</div>';
     }).join('');
     $('pcHelp').textContent = keysOf('up') + ' / ' + keysOf('left') + ' / ' + keysOf('down') + ' / ' + keysOf('right') + ' moverse · Ratón apuntar · ' +
       keysOf('fire') + ' disparar · ' + keysOf('aim') + ' mirilla · ' + keysOf('w1') + '/' + keysOf('w2') + '/' + keysOf('w3') + ', ' + keysOf('next') + ' o rueda cambiar arma · ' +
@@ -3996,7 +4050,14 @@
     $('fireHelp').textContent = 'En la compu disparas con ' + keysOf('fire') + ' (también mientras te movés). Podés cambiarlo en "Teclas de la compu".';
   }
   function setKey(code) {
-    const { id, slot } = keyWait; keyWait = null;
+    const { kind, id, slot } = keyWait; keyWait = null;
+    if (kind === 'pad') {
+      let note = '';
+      for (const [o, name] of PAD_ACTIONS) if (o !== id && padOf(o) === code) { cfg.pad[o] = ''; note = keyLabel(code) + ' estaba en "' + name + '": ahí quedó vacío.'; }
+      cfg.pad[id] = code; saveCfg(); paintPad(); paintKeys();
+      $('padNote').textContent = note || 'Listo: ' + keyLabel(code) + ' guardado.';
+      return;
+    }
     let note = '';
     if (code) {
       // si esa tecla ya la usaba otra acción, se la sacamos para que no choquen
@@ -4013,18 +4074,20 @@
     const btn = e.target.closest('button'); if (!btn) return;
     if (eatClick) { eatClick = false; return; }
     initAudio(); sfx('swap');
-    keyWait = { id: btn.dataset.act, slot: +btn.dataset.slot };
+    keyWait = { kind: 'key', id: btn.dataset.act, slot: +btn.dataset.slot };
+    paintPad();
     $('keyNote').textContent = 'Apretá una tecla o un botón del ratón. Esc cancela · Supr deja vacío.';
     paintKeys();
   });
   addEventListener('keydown', (e) => {
     if (!keyWait) return;
     e.preventDefault(); e.stopImmediatePropagation();
-    if (e.code === 'Escape') { keyWait = null; paintKeys(); $('keyNote').textContent = 'Cancelado.'; return; }
+    if (e.code === 'Escape') { keyWait = null; paintKeys(); paintPad(); $('keyNote').textContent = $('padNote').textContent = 'Cancelado.'; return; }
+    if (keyWait.kind === 'pad') return;
     setKey(e.code === 'Delete' || e.code === 'Backspace' ? '' : e.code);
   }, true);
   addEventListener('mousedown', (e) => {
-    if (!keyWait) return;
+    if (!keyWait || keyWait.kind !== 'key') return;
     e.preventDefault(); e.stopImmediatePropagation();
     eatClick = e.button === 0; // que este clic no vuelva a abrir el casillero
     setKey('Mouse' + e.button);
@@ -4041,7 +4104,26 @@
     cfg.keys = {}; keyWait = null; saveCfg(); paintKeys();
     $('keyNote').textContent = 'Volvieron las teclas de fábrica.';
   });
-  paintKeys();
+  $('padList').addEventListener('click', (e) => {
+    const btn = e.target.closest('button'); if (!btn) return;
+    initAudio(); sfx('swap');
+    if (isWait('pad', btn.dataset.act, 0)) { keyWait = null; $('padNote').textContent = 'Cancelado.'; paintPad(); return; } // tocarlo de nuevo cancela
+    keyWait = { kind: 'pad', id: btn.dataset.act, slot: 0 };
+    $('padNote').textContent = 'Apretá un botón del control. Tocá el casillero otra vez para cancelar.';
+    paintPad(); paintKeys();
+  });
+  $('padToggle').addEventListener('click', () => {
+    initAudio(); sfx('swap');
+    const open = $('padBox').classList.toggle('hidden') === false;
+    $('padToggle').firstChild.textContent = open ? '🎮 Ocultar botones' : '🎮 Cambiar botones';
+    keyWait = null; $('padNote').textContent = ''; paintPad(); paintKeys();
+  });
+  $('padReset').addEventListener('click', () => {
+    initAudio(); sfx('swap');
+    cfg.pad = {}; keyWait = null; saveCfg(); paintPad(); paintKeys();
+    $('padNote').textContent = 'Volvieron los botones de fábrica.';
+  });
+  paintKeys(); paintPad();
   let drag = null;
   for (const id of MOVABLE) {
     const el = $(id);
@@ -5247,6 +5329,7 @@
   let framesDrawn = 0;
   engine.runRenderLoop(() => {
     const dt = Math.min(engine.getDeltaTime() / 1000, 0.05);
+    pollPad();
     if (simLive()) { // (online la partida sigue aunque estés en pausa)
       gameTime += dt;
       updatePlayer(dt);

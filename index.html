@@ -372,6 +372,19 @@
         </div>
       </div>
       <div class="group">
+        <div class="label">Joystick (control de consola)</div>
+        <p class="help" id="padState"></p>
+        <div class="choices">
+          <button id="padToggle">🎮 Cambiar botones<small>Elegí qué hace cada botón</small></button>
+          <button id="padReset">↺ Restablecer<small>Volver a los de fábrica</small></button>
+        </div>
+        <div id="padBox" class="hidden">
+          <p class="help">Palanca izquierda: moverte · Palanca derecha: apuntar. Tocá un casillero y apretá el botón del control que quieras. En un control de PlayStation: A = ✕, B = ○, X = □, Y = △, LB/RB = L1/R1, LT/RT = L2/R2. Se guarda en este aparato.</p>
+          <div id="padList"></div>
+          <p class="help" id="padNote"></p>
+        </div>
+      </div>
+      <div class="group">
         <div class="label">Cómo se juega</div>
         <p class="help pc-only" id="pcHelp">WASD moverse · Ratón apuntar · Clic o E disparar · Clic derecho mirilla · 1/2/3 o rueda cambiar arma · R recargar · G canica · F usar caja (escudo o mega granada) · Espacio saltar · Shift correr · C agacharse · Esc pausa</p>
         <p class="help touch-only">Joystick izquierdo: moverte · Joystick derecho: apuntar. ¡Disparas solo cuando la mira toca a un enemigo!</p>
