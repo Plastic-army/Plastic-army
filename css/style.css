@@ -61,6 +61,13 @@ canvas#game { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 10
 #slots { display: flex; gap: 4px; justify-content: flex-end; margin-bottom: 4px; }
 #slots span { font-size: 11px; padding: 2px 6px; border-radius: 5px; background: rgba(20,20,40,.45); opacity: .7; }
 #slots span.cur { background: #ffd23f; color: #222; opacity: 1; text-shadow: none; outline: 2px solid #fff; }
+#dmgDirs { position: absolute; left: 50%; top: 50%; width: 0; height: 0; pointer-events: none; }
+#dmgDirs .dd { position: absolute; left: 0; top: 0; width: 0; height: 0; }
+#dmgDirs .dd i {
+  position: absolute; left: -110px; top: -110px; width: 220px; height: 220px; border-radius: 50%;
+  border: 12px solid transparent; border-top-color: rgba(255,45,35,.95); filter: drop-shadow(0 0 6px rgba(255,0,0,.7));
+  -webkit-mask: linear-gradient(90deg, transparent 22%, #000 40%, #000 60%, transparent 78%); mask: linear-gradient(90deg, transparent 22%, #000 40%, #000 60%, transparent 78%);
+}
 #dmg { position: absolute; inset: 0; opacity: 0; background: radial-gradient(ellipse at center, transparent 45%, rgba(255,140,0,.75) 100%); }
 
 /* ---------- Táctil ---------- */
@@ -191,8 +198,16 @@ button.start:active { transform: translateY(4px); box-shadow: 0 2px 0 #e0a800; }
 /* ---------- Elegir modo (arriba de INICIAR) y ventana de mapas ---------- */
 #modePick {
   position: absolute; left: max(20px, env(safe-area-inset-left)); bottom: calc(max(20px, env(safe-area-inset-bottom)) + 92px);
-  background: rgba(20,20,40,.45); border-radius: 18px; padding: 8px 10px 10px; box-shadow: 0 6px 16px rgba(0,0,0,.2);
+  display: flex; align-items: center; gap: 10px; padding: 6px 16px 6px 6px; border: 4px solid #ffd23f; border-radius: 18px;
+  background: linear-gradient(#3a3d7a, #23264f); color: #fff; font: inherit; cursor: pointer; touch-action: manipulation; text-align: left;
+  box-shadow: 0 5px 0 #b38600, 0 8px 18px rgba(0,0,0,.3);
 }
+#modePick:active { transform: translateY(3px); box-shadow: 0 2px 0 #b38600, 0 4px 10px rgba(0,0,0,.3); }
+#modePick img { width: 92px; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 10px; background: #a9dcff; }
+#modePick b { display: block; font-size: 20px; font-weight: 900; letter-spacing: 2px; color: #ffd23f; text-shadow: 0 2px 0 rgba(0,0,0,.4); }
+#modePick small { display: block; font-size: 12px; font-weight: 700; opacity: .9; }
+#armyModes .mpCards { justify-content: center; flex-wrap: wrap; margin: 8px 0 12px; }
+#armyModes .modeCard { width: min(200px, 40vw); border-color: #dee2e6; }
 .mpTitle { font-weight: 900; font-size: 15px; letter-spacing: 2px; margin: 0 0 6px 4px; text-shadow: 0 2px 0 rgba(0,0,0,.35); }
 .mpCards { display: flex; gap: 10px; }
 .modeCard, .mapCard {
@@ -211,7 +226,10 @@ button.start:active { transform: translateY(4px); box-shadow: 0 2px 0 #e0a800; }
 .mapCard small { padding: 0 10px 8px; }
 #mapPick { z-index: 12; }
 @media (max-width: 640px), (max-height: 480px) {
-  #modePick { bottom: calc(max(20px, env(safe-area-inset-bottom)) + 72px); padding: 6px 8px 8px; }
+  #modePick { bottom: calc(max(20px, env(safe-area-inset-bottom)) + 72px); padding: 4px 12px 4px 4px; gap: 8px; }
+  #modePick img { width: 64px; }
+  #modePick b { font-size: 15px; }
+  #modePick small { font-size: 10px; }
   .modeCard { width: 128px; }
   .modeCard span { font-size: 12px; padding: 3px 6px 4px; }
   .modeCard small { font-size: 9px; }
