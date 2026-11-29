@@ -2746,6 +2746,104 @@
   const dz = (v) => (Math.abs(v) < DEAD ? 0 : Math.sign(v) * (Math.abs(v) - DEAD) / (1 - DEAD));
   addEventListener('gamepadconnected', (e) => { showBanner('🎮 Control conectado'); pad.name = e.gamepad.id; if (typeof paintPad === 'function') paintPad(); });
   addEventListener('gamepaddisconnected', () => { pad.on = false; pad.btn = []; pad.ax = [0, 0, 0, 0]; syncHeld(); showBanner('🎮 Control desconectado'); if (typeof paintPad === 'function') paintPad(); });
+  // ------------------------------------------------------------------
+  // Joystick en los menús: cruceta o palanca izq. mueve el cuadrito amarillo,
+  // A elige, B vuelve, LB/RB cambian de pestaña y Start toca INICIAR.
+  // ------------------------------------------------------------------
+  // botón "volver" de cada ventana (el de más arriba es el que se cierra)
+  const PAD_BACK = { settings: 'settingsDone', armyModes: 'armyBack', mapPick: 'mapBack', pvpPick: 'pvpBack', search: 'sCancel',
+    friends: 'frDone', account: 'accCancel', profile: 'profDone', pause: 'resume', over: 'toMenu' };
+  let padFocus = null, navDir = '', navT = 0;
+  const shown = (el) => !!el && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
+  function padLayer() {
+    // la ventana abierta que está más arriba; si no hay ninguna, el lobby
+    let top = null, topZ = -1;
+    for (const o of document.querySelectorAll('.overlay')) {
+      if (o.classList.contains('hidden') || !shown(o)) continue;
+      const z = +getComputedStyle(o).zIndex || 0;
+      if (z >= topZ) { top = o; topZ = z; }
+    }
+    return top;
+  }
+  function padTargets() {
+    const layer = padLayer();
+    const roots = layer ? [layer] : [$('menu'), $('gear'), $('friendsBtn')];
+    const list = [];
+    for (const r of roots) {
+      if (!shown(r)) continue;
+      const els = r.matches('button, input, select') ? [r] : r.querySelectorAll('button, input, select, [data-pad]');
+      for (const el of els) if (!el.disabled && shown(el) && !el.closest('.hidden')) list.push(el);
+    }
+    for (const el of document.querySelectorAll('#toasts button')) if (shown(el)) list.push(el); // avisos con botones
+    return { layer, list };
+  }
+  function setPadFocus(el) {
+    if (padFocus) padFocus.classList.remove('pad-focus');
+    padFocus = el;
+    if (!el) return;
+    el.classList.add('pad-focus');
+    try { el.focus({ preventScroll: true }); } catch (e) { /* sin foco */ }
+    try { el.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } catch (e) { /* viejo */ }
+  }
+  addEventListener('pointerdown', () => setPadFocus(null), true); // si usás el dedo o el ratón, se va el cuadrito
+  function ensurePadFocus() {
+    const { layer, list } = padTargets();
+    if (padFocus && list.includes(padFocus)) return list;
+    const pick = list.find((el) => el.id === 'play') || (layer && list.find((el) => el.classList.contains('cta'))) || list[0] || null;
+    setPadFocus(pick);
+    return null; // el primer toque solo muestra dónde estás
+  }
+  function padMove(dir) {
+    const list = ensurePadFocus(); if (!list) return;
+    const cur = padFocus;
+    if (cur.type === 'range' && (dir === 'left' || dir === 'right')) {
+      const st = +cur.step || 0.1;
+      cur.value = clamp(+cur.value + (dir === 'right' ? st : -st), +cur.min, +cur.max);
+      cur.dispatchEvent(new Event('input', { bubbles: true })); return;
+    }
+    const a = cur.getBoundingClientRect(), ax = a.left + a.width / 2, ay = a.top + a.height / 2;
+    let best = null, bestS = Infinity;
+    for (const el of list) {
+      if (el === cur) continue;
+      const b = el.getBoundingClientRect(), bx = b.left + b.width / 2, by = b.top + b.height / 2;
+      const dx = bx - ax, dy = by - ay;
+      const main = dir === 'right' ? dx : dir === 'left' ? -dx : dir === 'down' ? dy : -dy;
+      const side = dir === 'right' || dir === 'left' ? Math.abs(dy) : Math.abs(dx);
+      if (main <= 4) continue;
+      const sc = main + side * 2.5;
+      if (sc < bestS) { bestS = sc; best = el; }
+    }
+    if (best) { setPadFocus(best); sfx('swap'); }
+  }
+  function padMenuPress(i) {
+    initAudio();
+    if (i === 0) { // A: elegir
+      if (!ensurePadFocus()) return;
+      if (padFocus.tagName === 'INPUT' && padFocus.type !== 'range') padFocus.focus(); else padFocus.click();
+    } else if (i === 1) { // B: volver
+      const layer = padLayer();
+      if (layer) { const b = $(PAD_BACK[layer.id]); if (b && shown(b)) { b.click(); setPadFocus(null); } }
+      else if ($('menu').dataset.tab !== 'inicio') { const t = document.querySelector('#tabs [data-tab="inicio"]'); if (t) t.click(); setPadFocus(null); }
+    } else if (i === 4 || i === 5) { // LB / RB: pestaña anterior / siguiente del lobby
+      if (padLayer() || !shown($('menu'))) return;
+      const tabs = [...document.querySelectorAll('#tabs button')].filter(shown);
+      const k = tabs.findIndex((t) => t.dataset.tab === $('menu').dataset.tab);
+      const nx = tabs[(k + (i === 5 ? 1 : tabs.length - 1)) % tabs.length];
+      if (nx) { nx.click(); setPadFocus(null); }
+    } else if (i === 9) { // Start: INICIAR (en el lobby)
+      if (!padLayer() && shown($('play'))) $('play').click();
+    } else if (i === 8) { // Select: abre la configuración
+      if (settingsUI.classList.contains('hidden') && shown($('gear'))) $('gear').click();
+    }
+  }
+  function padMenuNav() {
+    // dirección de la cruceta o de la palanca izquierda, con repetición si la mantenés
+    const b = pad.btn, ax = pad.ax[0], ay = pad.ax[1];
+    const dir = b[12] || ay < -0.6 ? 'up' : b[13] || ay > 0.6 ? 'down' : b[14] || ax < -0.6 ? 'left' : b[15] || ax > 0.6 ? 'right' : '';
+    const now = performance.now();
+    if (!dir) { navDir = ''; return; }
+    if (dir !== navDir) { navDir = dir; navT = now + 380; padMove(dir); } else if (now >= navT) { navT = now + 140; padMove(dir); }
+  }
   function pollPad() {
     let gp = null;
     try { for (const g of (navigator.getGamepads ? navigator.getGamepads() : [])) if (g && g.connected) { gp = g; break; } } catch (e) { /* sin joystick */ }
@@ -2760,7 +2858,9 @@
       if (keyWait) { if (keyWait.kind === 'pad') setKey(code); continue; }
       if (state === 'playing') { const id = actionOf(code); if (id) pressAction(id); }
       else if (state === 'paused' && padOf('pause') === code && settingsUI.classList.contains('hidden')) { initAudio(); resume(); }
+      else if (i < 12 || i > 15) padMenuPress(i);
     }
+    if (state !== 'playing' && !keyWait) padMenuNav(); else { navDir = ''; if (padFocus && state === 'playing') setPadFocus(null); }
     syncHeld();
   }
   // Ratón: escuchamos pointer y mouse a la vez y leemos qué botones están apretados,
