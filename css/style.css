@@ -483,3 +483,16 @@ body.account-open #chapitas, body.settings-open #chapitas { display: none; }
 
 /* Joystick en los menús: el cuadrito amarillo muestra dónde estás */
 .pad-focus { outline: 4px solid #ffd23f !important; outline-offset: 3px; box-shadow: 0 0 0 7px rgba(58,134,255,.55) !important; }
+
+/* Mirando a otro jugador (cuando te eliminaron): ojito en la esquina con el nombre y flechas para cambiar */
+#spect { position: fixed; z-index: 6; top: max(12px, env(safe-area-inset-top)); left: max(16px, env(safe-area-inset-left)); display: flex; align-items: center; gap: 6px; background: rgba(20,20,40,.6); border: 2px solid rgba(255,255,255,.7); border-radius: 14px; padding: 5px 8px; color: #fff; text-shadow: 0 2px 0 rgba(0,0,0,.35); font-weight: 800; }
+#spect .eye { font-size: 26px; line-height: 1; animation: blink 3.5s infinite; }
+@keyframes blink { 0%, 92%, 100% { transform: scaleY(1); } 95% { transform: scaleY(.1); } }
+#spect .sinfo { display: flex; flex-direction: column; line-height: 1.1; min-width: 70px; }
+#spect small { font-size: 11px; opacity: .8; font-weight: 700; }
+#spect b { font-size: 16px; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#spect .sarrow { width: 34px; height: 34px; border-radius: 50%; border: 2px solid rgba(255,255,255,.7); background: rgba(255,255,255,.15); color: #fff; font-size: 14px; padding: 0; cursor: pointer; touch-action: none; }
+#spect .sarrow:active { background: rgba(255,210,63,.6); }
+body.touch #spect { top: max(10px, env(safe-area-inset-top)); left: calc(max(12px, env(safe-area-inset-left)) + 54px); }
+body.touch #spect .sarrow { width: 42px; height: 42px; font-size: 16px; }
+body.spect #health, body.spect #crosshair { display: none; }
