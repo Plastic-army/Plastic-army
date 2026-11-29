@@ -1,6 +1,6 @@
 // Service worker: guarda el juego en el teléfono/PC para que abra rápido y funcione sin internet.
 // Primero intenta la red (para recibir siempre la versión nueva) y si no hay conexión usa la copia guardada.
-const CACHE = 'plastic-army-v26';
+const CACHE = 'plastic-army-v27';
 const FILES = ['./', 'index.html', 'css/style.css', 'js/game.js', 'lib/babylon.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'img/modo-equipos.jpg', 'img/mapa-plaza.jpg', 'img/mapa-casa.jpg', 'img/mapa-barrio.jpg', 'img/modo-pvp.jpg', 'lib/peerjs.min.js'];
 
 self.addEventListener('install', (e) => {
@@ -12,7 +12,9 @@ self.addEventListener('activate', (e) => {
 self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET' || new URL(e.request.url).origin !== location.origin) return;
   e.respondWith(
-    fetch(e.request).then((res) => {
+    // cache: 'no-cache' = siempre pregunta al servidor si hay versión nueva (así la compu no se queda con la vieja)
+    fetch(e.request, { cache: 'no-cache' }).then((res) => {
+      if (!res.ok) return res;
       const copy = res.clone();
       caches.open(CACHE).then((c) => c.put(e.request, copy));
       return res;
