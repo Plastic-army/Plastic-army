@@ -1619,55 +1619,71 @@
   const volAt = (pos) => clamp(1 - V3.Distance(pos, camera.position) / 70, 0, 1) * 0.7;
 
   // ------------------------------------------------------------------
-  // Música del menú: una marchita de juguete original, hecha con código
-  // (sin archivos). Suena solo en el menú; en la partida se apaga sola.
-  // En Navidad (20 nov al 6 ene) se suman cascabeles y campanitas.
+  // Música del menú: un tema de acción original, hecho con código (sin
+  // archivos). Beat fuerte, bajo que empuja, colchón de sintes, arpegio y
+  // una melodía heroica. Suena solo en el menú; en la partida se apaga sola.
   // ------------------------------------------------------------------
-  const MUS = { bus: null, on: false, next: 0, step: 0, timer: 0 };
-  const MUS_BPM = 116, MUS_STEP = 60 / MUS_BPM / 2; // cada paso es una corchea
-  const MUS_XMAS = (() => { const d = new Date(), m = d.getMonth(), day = d.getDate(); return (m === 10 && day >= 20) || m === 11 || (m === 0 && day <= 6); })();
-  const _ = 0;
-  // Melodía (notas MIDI, 8 corcheas por compás, 0 = silencio). Parte A y parte B, 8 compases cada una.
-  const MUS_MEL = [
-    67,_,72,_,76,_,72,_,  81,_,77,_,72,_,69,_,  71,_,74,79,_,77,76,74,  76,_,72,_,67,_,_,_,
-    67,67,72,_,76,76,79,_, 81,_,79,77,76,_,74,_, 74,76,77,_,71,_,74,_,  72,_,67,_,72,_,_,_,
-    76,_,81,_,76,_,72,_,  77,_,81,_,77,_,72,_,  76,_,79,_,84,_,79,_,  74,_,71,_,67,_,_,_,
-    69,72,77,_,81,_,77,_, 79,76,72,_,76,_,79,_, 77,_,76,_,74,_,71,_,  72,_,76,_,72,_,_,_,
+  const MUS = { bus: null, on: false, next: 0, step: 0, timer: 0, padF: null, arpF: null, lead: null };
+  const MUS_BPM = 124, MUS_STEP = 60 / MUS_BPM / 4, MUS_BARS = 16; // cada paso es una semicorchea
+  // Acorde de cada compás (re menor): [bajo, notas del colchón]
+  const Dm = [38, [62, 65, 69]], Bb = [34, [58, 62, 65]], F_ = [41, [60, 65, 69]], C_ = [36, [60, 64, 67]], Gm = [43, [62, 67, 70]], A_ = [33, [61, 64, 69]];
+  const MUS_CH = [Dm, Bb, F_, C_, Dm, Bb, F_, C_, Dm, Bb, F_, C_, Gm, Bb, C_, A_];
+  // Melodía heroica de la segunda parte (en corcheas; 0 = silencio, -1 = sigue sonando la nota anterior)
+  const MUS_LEAD = [
+    74,-1,-1,69,74,-1,76,77,  77,-1,-1,76,74,-1,-1,-1,  72,-1,-1,77,81,-1,-1,79,  79,-1,-1,-1,76,-1,-1,-1,
+    74,-1,79,-1,81,-1,82,-1,  81,-1,-1,77,74,-1,77,-1,  79,-1,-1,-1,76,-1,72,-1,  73,-1,-1,-1,76,-1,-1,-1,
   ];
-  // Acorde de cada compás: [bajo, notas del acorde]
-  const C_ = [48, [60, 64, 67]], F_ = [41, [60, 65, 69]], G_ = [43, [59, 62, 67]], G7 = [43, [59, 65, 67]], Am = [45, [60, 64, 69]];
-  const MUS_CH = [C_, F_, G_, C_, C_, F_, G7, C_, Am, F_, C_, G_, F_, C_, G7, C_];
+  const MUS_KICK = [1, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0];
   const mfreq = (n) => 440 * Math.pow(2, (n - 69) / 12);
-  function mOsc(type, f, t, dur, vol, att = 0.005, dest = MUS.bus) {
+  function mVoice(type, f, t, dur, vol, att, rel, dest, det = 0) {
     const o = actx.createOscillator(), g = actx.createGain();
-    o.type = type; o.frequency.value = f;
-    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + att); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    o.connect(g); g.connect(dest); o.start(t); o.stop(t + dur + 0.02);
+    o.type = type; o.frequency.value = f; o.detune.value = det;
+    g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(vol, t + att);
+    g.gain.setValueAtTime(vol, t + Math.max(att, dur)); g.gain.exponentialRampToValueAtTime(0.0001, t + Math.max(att, dur) + rel);
+    o.connect(g); g.connect(dest); o.start(t); o.stop(t + Math.max(att, dur) + rel + 0.03);
   }
-  function mNoise(t, dur, ftype, freq, vol) {
+  function mNoise(t, dur, ftype, freq, vol, f1 = 0) {
     const s = actx.createBufferSource(); s.buffer = noiseBuf;
-    const f = actx.createBiquadFilter(); f.type = ftype; f.frequency.value = freq;
-    const g = actx.createGain(); g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    s.connect(f); f.connect(g); g.connect(MUS.bus); s.start(t, Math.random() * 0.5); s.stop(t + dur + 0.02);
+    const f = actx.createBiquadFilter(); f.type = ftype; f.frequency.setValueAtTime(freq, t);
+    if (f1) f.frequency.exponentialRampToValueAtTime(f1, t + dur);
+    const g = actx.createGain();
+    if (f1) { g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + dur); g.gain.exponentialRampToValueAtTime(0.0001, t + dur + 0.05); }
+    else { g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur); }
+    s.connect(f); f.connect(g); g.connect(MUS.bus); s.start(t, Math.random() * 0.4); s.stop(t + dur + 0.08);
+  }
+  function mDrum(t, f0, f1, dur, vol) {
+    const o = actx.createOscillator(), g = actx.createGain();
+    o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + dur);
+    g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g); g.connect(MUS.bus); o.start(t); o.stop(t + dur + 0.02);
   }
   function musStep(i, t) {
-    const bar = Math.floor(i / 8) % 16, s = i % 8, ch = MUS_CH[bar], last = bar === 7 || bar === 15;
-    // Bombo y redoblante de marcha (con redoble al final de cada parte)
-    if (s === 0 || s === 4) { const o = actx.createOscillator(), g = actx.createGain(); o.frequency.setValueAtTime(130, t); o.frequency.exponentialRampToValueAtTime(45, t + 0.14); g.gain.setValueAtTime(0.32, t); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.16); o.connect(g); g.connect(MUS.bus); o.start(t); o.stop(t + 0.18); }
-    if (s === 2 || s === 6) mNoise(t, 0.09, 'bandpass', 2200, 0.16);
-    if (last && s >= 4) { mNoise(t, 0.05, 'bandpass', 2400, 0.09); mNoise(t + MUS_STEP / 2, 0.05, 'bandpass', 2400, 0.11); }
-    // Bajo "um-pa": tónica y quinta
-    if (s === 0) mOsc('triangle', mfreq(ch[0]), t, 0.3, 0.22);
-    if (s === 4) mOsc('triangle', mfreq(ch[0] + 7), t, 0.3, 0.2);
-    // Acordes cortitos, como de banda de juguete
-    if (s === 2 || s === 6) for (const n of ch[1]) mOsc('square', mfreq(n), t, 0.09, 0.018);
-    // Melodía de xilofón/glockenspiel
-    const n = MUS_MEL[(bar * 8) + s];
-    if (n) { mOsc('sine', mfreq(n), t, 0.45, 0.16); mOsc('sine', mfreq(n) * 4, t, 0.12, 0.03); }
-    // Navidad: cascabeles en cada corchea y campanita al empezar el compás
-    if (MUS_XMAS) {
-      mNoise(t, 0.05, 'highpass', 7000, s % 2 ? 0.05 : 0.08);
-      if (s === 0) { mOsc('triangle', mfreq(ch[1][2] + 24), t, 0.9, 0.045); mOsc('sine', mfreq(ch[1][2] + 24) * 2.76, t, 0.4, 0.012); }
+    const bar = Math.floor(i / 16) % MUS_BARS, s = i % 16, ch = MUS_CH[bar], barLen = MUS_STEP * 16;
+    const fill = (bar === 7 || bar === 15) && s >= 8, intro = bar < 2;
+    // Golpe de cine al empezar cada parte
+    if ((bar === 0 || bar === 8) && s === 0) { mDrum(t, 90, 28, 1.3, 0.55); mNoise(t, 1.1, 'lowpass', 900, 0.35); }
+    // Batería: bombo, palmas/redoblante y platillos
+    if (!fill && MUS_KICK[s]) mDrum(t, 160, 42, 0.22, 0.55);
+    if (!intro && (s === 4 || s === 12)) { mNoise(t, 0.16, 'bandpass', 1900, 0.32); mDrum(t, 230, 160, 0.08, 0.14); }
+    if (!fill) mNoise(t, s === 14 ? 0.14 : 0.03, 'highpass', 8000, s === 14 ? 0.07 : (s % 2 ? 0.025 : 0.05));
+    // Redoble de tambores grandes antes de cambiar de parte, con un barrido que sube
+    if (fill) { mDrum(t, [180, 160, 140, 120, 110, 100, 90, 80][s - 8], 60, 0.25, 0.4); if (s % 2) mNoise(t, 0.12, 'bandpass', 1700, 0.2); }
+    if (fill && s === 8) mNoise(t, barLen / 2, 'bandpass', 400, 0.12, 6000);
+    // Bajo que empuja en corcheas, con salto de octava
+    if (s % 2 === 0 && !(fill && s >= 12)) mVoice('sawtooth', mfreq(ch[0] + (s === 6 || s === 14 ? 12 : 0)), t, 0.07, 0.11, 0.005, 0.06, MUS.padF.bass);
+    // Colchón de sintes (un acorde largo por compás)
+    if (s === 0) for (const n of ch[1]) { mVoice('sawtooth', mfreq(n), t, barLen - 0.25, 0.022, 0.25, 0.3, MUS.padF, -8); mVoice('sawtooth', mfreq(n), t, barLen - 0.25, 0.022, 0.25, 0.3, MUS.padF, 8); }
+    // Arpegio rápido desde el compás 5
+    if (bar >= 4 && !fill) { const a = ch[1], n = [a[0], a[1], a[2], a[1]][s % 4] + 12 + (s >= 8 && bar >= 8 ? 12 : 0); mVoice('square', mfreq(n), t, 0.05, 0.02, 0.003, 0.05, MUS.arpF); }
+    // Melodía heroica en la segunda parte
+    if (bar >= 8 && s % 2 === 0) {
+      const k = (bar - 8) * 8 + s / 2, n = MUS_LEAD[k];
+      if (n > 0) {
+        let len = 1; while (k + len < MUS_LEAD.length && MUS_LEAD[k + len] === -1) len++;
+        const d = len * MUS_STEP * 2 - 0.04;
+        mVoice('sawtooth', mfreq(n), t, d, 0.05, 0.02, 0.18, MUS.lead, -6);
+        mVoice('square', mfreq(n), t, d, 0.03, 0.02, 0.18, MUS.lead, 6);
+      }
     }
   }
   function musWanted() { return state === 'menu' && !document.hidden ? clamp(+cfg.music, 0, 1) : 0; }
@@ -1678,11 +1694,18 @@
     if (want <= 0) { if (MUS.on && MUS.bus.gain.value < 0.002) MUS.on = false; if (!MUS.on) return; }
     if (!MUS.on) { MUS.on = true; MUS.step = 0; MUS.next = now + 0.1; }
     if (MUS.next < now - 0.5) MUS.next = now + 0.05; // el aparato estuvo dormido: seguir sin amontonar notas
-    while (MUS.next < now + 0.15) { musStep(MUS.step, MUS.next); MUS.step = (MUS.step + 1) % (16 * 8); MUS.next += MUS_STEP; }
+    while (MUS.next < now + 0.15) { musStep(MUS.step, MUS.next); MUS.step = (MUS.step + 1) % (MUS_BARS * 16); MUS.next += MUS_STEP; }
   }
   function musicStart() {
     if (!actx || MUS.bus) return;
     MUS.bus = actx.createGain(); MUS.bus.gain.value = 0.0001; MUS.bus.connect(actx.destination);
+    const lp = (freq, q = 0.8) => { const f = actx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = freq; f.Q.value = q; f.connect(MUS.bus); return f; };
+    MUS.padF = lp(1300); MUS.padF.bass = lp(700, 4); MUS.arpF = lp(2600, 2);
+    // La melodía pasa por un eco para sonar más grande
+    MUS.lead = lp(2400);
+    const dl = actx.createDelay(1), fb = actx.createGain(), wet = actx.createGain();
+    dl.delayTime.value = MUS_STEP * 3; fb.gain.value = 0.32; wet.gain.value = 0.35;
+    MUS.lead.connect(dl); dl.connect(fb); fb.connect(dl); dl.connect(wet); wet.connect(MUS.bus);
     MUS.timer = setInterval(musTick, 40);
   }
   // La primera vez que el jugador toca, hace clic o aprieta una tecla, arranca el sonido (los navegadores lo piden así)
