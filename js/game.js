@@ -1745,8 +1745,15 @@
   let diff = DIFFS.normal;
   let mode = 'teams'; // 'teams' = por equipos en el Jardín, 'ffa' = Batalla campal (todos contra todos)
   const FFA_COLORS = ['#ef233c', '#2fb344', '#ffbe0b', '#8338ec', '#ff70a6', '#fb5607', '#06d6a0', '#ff9f1c', '#9ef01a', '#f15bb5', '#8d5524', '#e9ecef', '#495057', '#00b4d8', '#c77dff', '#d00000', '#ffd6a5', '#6a994e', '#b5838d', '#f4a261', '#264653', '#e5989b', '#80ed99', '#ffafcc'];
-  let duo = false; // Batalla campal en dúos (tú + un bot compañero)
-  const mateOf = (s) => (duo ? s.mate || null : null);
+  // Batalla campal en equipos: 1 Solo, 2 Dúos, 3 Tríos, 4 Escuadrón (los lugares sin amigo los ocupan bots)
+  const SQUADS = { solo: 1, duo: 2, trio: 3, squad: 4 };
+  const SQ_NAME = { 1: 'Solo', 2: 'Dúos', 3: 'Tríos', 4: 'Escuadrón' };
+  let sqN = 1, duo = false; // duo = hay compañeros (sqN > 1)
+  const matesOf = (s) => (duo ? s.mates || [] : []);
+  const aliveMates = (s) => matesOf(s).filter((m) => m.alive);
+  const isMate = (s, o) => matesOf(s).includes(o);
+  const nearestOf = (b, list) => { let best = null, bd = Infinity; for (const o of list) { const d = Math.hypot(o.pos.x - b.pos.x, o.pos.z - b.pos.z); if (d < bd) { bd = d; best = o; } } return best; };
+  const linkMates = () => { for (const s of soldiers) s.mates = duo ? soldiers.filter((o) => o !== s && o.team === s.team) : []; };
   let pvpKind = '3'; // PvP por rondas: '3' = 1 vs 1 vs 1, '2v2' = 2 contra 2
   // Partida online: con NM = null juegas solo con bots. Con NM, el que armó la partida (host) decide todo
   // (vida, eliminaciones, bots) y los demás (clientes) ven una copia que les va mandando.
@@ -1819,7 +1826,7 @@
     disposeOthers();
     if (mode === 'pvp') { // PvP por rondas: 1 vs 1 vs 1 o 2 vs 2 (los lugares sin jugador los ocupan bots)
       const sizes = pvpKind === '2v2' ? [2, 2] : [1, 1, 1], used = new Set();
-      P.team = 0; P.mate = null; P.hex = PVP_COLORS[0];
+      P.team = 0; P.mates = []; P.hex = PVP_COLORS[0];
       sizes.forEach((n, team) => {
         for (let i = 0; i < n - (team === 0 ? 1 : 0); i++) {
           let nm = 'Soldadito';
@@ -1839,9 +1846,9 @@
     if (mode === 'ffa') { // todos contra todos: cada uno es su propio "equipo"
       const used = new Set();
       const botName = () => { for (let k = 0; k < 50; k++) { const n = pick(BOT_RANKS) + ' ' + pick(BOT_NOUNS); if (!used.has(n)) { used.add(n); return n; } } return 'Soldadito ' + (used.size + 1); };
-      P.team = 0; P.mate = null; P.hex = '#5aa2ff';
+      P.team = 0; P.mates = []; P.hex = '#5aa2ff';
       for (let i = 0; i < curMap.players - 1; i++) {
-        const team = duo ? Math.floor((i + 1) / 2) : i + 1;
+        const team = duo ? Math.floor((i + 1) / sqN) : i + 1;
         const b = makeSoldier(team, true, botName());
         b.skill = team === 0 ? ALLY_SKILL : diff; b.wdef = PISTOL;
         b.hex = team === 0 ? '#5aa2ff' : FFA_COLORS[(duo ? team : i) % FFA_COLORS.length];
@@ -1855,7 +1862,7 @@
         bots.push(b);
       }
       soldiers = [P, ...bots];
-      if (duo) for (const s of soldiers) s.mate = soldiers.find((o) => o !== s && o.team === s.team) || null;
+      linkMates();
       return;
     }
     // 8 por equipo: tu equipo tiene 7 bots + tú, los otros tres equipos 8 bots cada uno
@@ -2213,7 +2220,7 @@
   const teamCount = () => new Set(soldiers.map((s) => s.team)).size;
 
   // ------------------------------------------------------------------
-  // Dúos: si te eliminan queda tu chapita; si tu compañero pasa por arriba, volvés cayendo del cielo con 50 de vida (una vez)
+  // Dúos, Tríos y Escuadrón: si te eliminan queda tu chapita; si un compañero pasa por arriba, volvés cayendo del cielo con 50 de vida (una vez)
   // ------------------------------------------------------------------
   const tags = [];
   let tagMaster = null;
@@ -2238,9 +2245,9 @@
     for (const t of tags.slice()) {
       t.spin += dt;
       t.mesh.position.set(t.pos.x, t.pos.y + 1.0 + Math.sin(t.spin * 3) * 0.15, t.pos.z); t.mesh.rotation.y = t.spin * 2.4;
-      const m = mateOf(t.owner);
-      if (!m || !m.alive || isClient()) continue;
-      if (Math.hypot(m.pos.x - t.pos.x, m.pos.z - t.pos.z) < 1.5 && Math.abs(m.pos.y - t.pos.y) < 1.8) { removeTag(t.owner); revive(t.owner, m); }
+      if (isClient()) continue;
+      const m = aliveMates(t.owner).find((o) => Math.hypot(o.pos.x - t.pos.x, o.pos.z - t.pos.z) < 1.5 && Math.abs(o.pos.y - t.pos.y) < 1.8);
+      if (m) { removeTag(t.owner); revive(t.owner, m); }
     }
   }
   function revive(s, mate) {
@@ -2370,9 +2377,8 @@
       g.lineWidth = 2; g.strokeStyle = '#c77dff'; g.beginPath(); g.arc(X(storm.cx), Y(storm.cz), storm.r * sx, 0, Math.PI * 2); g.stroke();
       if (storm.toR < storm.r - 0.5) { g.strokeStyle = '#ffffff'; g.lineWidth = 1.5; g.setLineDash([4, 3]); g.beginPath(); g.arc(X(storm.toX), Y(storm.toZ), Math.max(1, storm.toR * sx), 0, Math.PI * 2); g.stroke(); g.setLineDash([]); }
     }
-    for (const t of tags) if (t.owner === P || t.owner === mateOf(P)) { g.fillStyle = '#e9ecef'; g.fillRect(X(t.pos.x) - 3, Y(t.pos.z) - 3, 6, 6); }
-    const mate = mateOf(P);
-    if (mate && mate.alive) { g.fillStyle = '#8ec5ff'; g.strokeStyle = '#1d3557'; g.lineWidth = 1.5; g.beginPath(); g.arc(X(mate.pos.x), Y(mate.pos.z), 4.5, 0, Math.PI * 2); g.fill(); g.stroke(); }
+    for (const t of tags) if (t.owner === P || isMate(P, t.owner)) { g.fillStyle = '#e9ecef'; g.fillRect(X(t.pos.x) - 3, Y(t.pos.z) - 3, 6, 6); }
+    for (const mate of aliveMates(P)) { g.fillStyle = '#8ec5ff'; g.strokeStyle = '#1d3557'; g.lineWidth = 1.5; g.beginPath(); g.arc(X(mate.pos.x), Y(mate.pos.z), 4.5, 0, Math.PI * 2); g.fill(); g.stroke(); }
     if (P.alive || P.waiting) {
       g.save(); g.translate(X(P.pos.x), Y(P.pos.z)); g.rotate(P.yaw);
       g.fillStyle = P.alive ? '#ffd23f' : '#adb5bd'; g.strokeStyle = '#2b2d42'; g.lineWidth = 1.5;
@@ -2417,9 +2423,9 @@
       if (ffa && t.wdef && t.wdef !== PISTOL) netPk(spawnPickup(t.wdef.id, t.pos, true)); // suelta su arma
     }
     if (ffa) {
-      const m = mateOf(t);
-      if (m && m.alive && t.revives > 0) dropTag(t); // su compañero puede revivirlo
-      if (m && !m.alive) removeTag(m); // el compañero que esperaba ya no puede volver
+      const ms = matesOf(t);
+      if (ms.length && ms.some((m) => m.alive)) { if (t.revives > 0) dropTag(t); } // sus compañeros pueden revivirlo
+      else for (const m of ms) removeTag(m); // cayó todo el equipo: los que esperaban ya no pueden volver
       P.waiting = !P.alive && !!tagOf(P);
       if (!P.alive && !teamAlive(P.team) && P.outT == null) { P.place = teamsAlive() + 1; P.outT = 2.6; }
     }
@@ -2471,7 +2477,7 @@
       hud.score.innerHTML = [...Array(n).keys()].map((t) => `<span class="team" style="color:${PVP_LIGHT[t]}">${t === P.team ? '▶ ' : ''}${escName(pvpTeamName(t)).toUpperCase()} <b data-rw="${t}">★0</b></span>`).join('') + `<span class="goal">Gana el primero a ${PVP_WINS} rondas</span>`;
       scoreEls = [];
     } else if (mode === 'ffa') {
-      hud.score.innerHTML = `<span class="team">QUEDAN <b id="ffaLeft">0</b></span><span class="team" style="color:#ffd23f">ELIMINACIONES <b id="ffaKills">0</b></span><span class="goal ffa">${curMap.name} · ${duo ? 'Dúos' : 'Solo'}</span>`;
+      hud.score.innerHTML = `<span class="team">QUEDAN <b id="ffaLeft">0</b></span><span class="team" style="color:#ffd23f">ELIMINACIONES <b id="ffaKills">0</b></span><span class="goal ffa">${curMap.name} · ${SQ_NAME[sqN]}</span>`;
       scoreEls = [];
     } else {
       hud.score.innerHTML = TEAM_NAME.map((n, t) => `<span class="team" style="color:${TEAM_LIGHT[t]}">${t === P.team ? '▶ ' : ''}${n.toUpperCase()} <b id="sc${t}">0</b></span>`).join('') + `<span class="goal">Meta: ${WIN_SCORE}</span>`;
@@ -2529,7 +2535,7 @@
   }
   function nameTag(s) {
     if (s === P) return `<span class="me">Tú</span>`;
-    if (mode === 'ffa') return `<span style="color:${s.hex};font-weight:700">${escName(s.name)}${s === mateOf(P) ? ' (compañero)' : ''}</span>`;
+    if (mode === 'ffa') return `<span style="color:${s.hex};font-weight:700">${escName(s.name)}${isMate(P, s) ? ' (compañero)' : ''}</span>`;
     if (mode === 'pvp') return `<span style="color:${s.hex};font-weight:700">${escName(s.name)}</span>`;
     return `<span class="t${s.team}">${escName(s.name)}</span>`;
   }
@@ -3207,8 +3213,8 @@
     return best || curMap.nav.pointNear(storm.toX, 0, storm.toZ) || curMap.nav.randomPoint();
   }
   function ffaGoal(b) {
-    const m = mateOf(b);
-    if (m && m.alive && Math.hypot(m.pos.x - b.pos.x, m.pos.z - b.pos.z) > 22 && Math.random() < 0.6) {
+    const m = nearestOf(b, aliveMates(b));
+    if (m && Math.hypot(m.pos.x - b.pos.x, m.pos.z - b.pos.z) > 22 && Math.random() < 0.6) {
       const q = curMap.nav.pointNear(m.pos.x + rand(-5, 5), m.pos.y, m.pos.z + rand(-5, 5)); if (q) return q;
     }
     if (b.wdef === PISTOL) { const pk = nearPickup(b, 90, true); if (pk) return { x: pk.pos.x, y: pk.pos.y, z: pk.pos.z }; }
@@ -3313,8 +3319,8 @@
         if (Math.random() < (t ? 0.35 : 0.7)) { const r = planRoute(b, bx.pos); if (r) { b.route = r; b.boxGoal = bx; } }
       }
       if (b.boxGoal && !b.boxGoal.active) b.boxGoal = null;
-      // dúos: ir a buscar la chapita del compañero para revivirlo
-      const mt = mateOf(b), tg = mt && !mt.alive && tagOf(mt);
+      // con compañeros: ir a buscar la chapita del compañero más cercano para revivirlo
+      const tg = nearestOf(b, matesOf(b).filter((o) => !o.alive).map(tagOf).filter(Boolean));
       if (tg && b.boxGoal !== tg && b.boxCd <= 0) { b.boxCd = 1.5; const r = planRoute(b, tg.pos); if (r) { b.route = r; b.boxGoal = tg; } }
       // tormenta: si está afuera de la zona (o se viene), va hacia adentro
       b.zoneCd = (b.zoneCd || 0) - 0.25;
@@ -3436,7 +3442,7 @@
   // A quién mira la cámara cuando te eliminaron: tu compañero, el que te eliminó o cualquiera que siga en pie.
   // Con ◀ ▶ (o las teclas / el joystick) elegís a quién mirar; si se muere, pasa solo al siguiente.
   function specList() {
-    if (mode === 'ffa') { const m = mateOf(P); if (m && m.alive && !P.spect) return [m]; if (!P.spect) return []; }
+    if (mode === 'ffa') { const ms = aliveMates(P); if (ms.length && !P.spect) return ms; if (!P.spect) return []; } // solo a tus compañeros
     else if (mode !== 'pvp' || P.deathT > 1.6) return [];
     const mine = [], rest = [];
     for (const s of soldiers) if (s !== P && s.alive) (s.team === P.team ? mine : rest).push(s);
@@ -3472,7 +3478,7 @@
     if (key === specUI.key) return;
     specUI.key = key;
     specUI.box.classList.remove('hidden');
-    specUI.name.textContent = t.name + (mode === 'ffa' && t === mateOf(P) ? ' (compañero)' : '');
+    specUI.name.textContent = t.name + (mode === 'ffa' && isMate(P, t) ? ' (compañero)' : '');
     specUI.name.style.color = t.hex || '#fff';
     specUI.arrows.forEach((a) => a.classList.toggle('hidden', !many));
   }
@@ -3647,7 +3653,7 @@
     initAudio();
     diff = DIFFS[chosenDiff];
     mode = cfg.mode === 'ffa' ? 'ffa' : cfg.mode === 'pvp' ? 'pvp' : 'teams';
-    duo = mode === 'ffa' && cfg.squad === 'duo';
+    sqN = mode === 'ffa' ? SQUADS[cfg.squad] || 1 : 1; duo = sqN > 1;
     pvpKind = cfg.pvp === '2v2' ? '2v2' : '3';
     setMap(mode === 'ffa' ? (['plaza', 'casa', 'barrio'].includes(cfg.map) ? cfg.map : 'plaza') : mode === 'pvp' ? 'cubos' : 'jardin');
     P.cls = mode === 'pvp' ? CLASSES.fusilero : CLASSES[chosenClass]; P.maxHp = P.cls.hp;
@@ -3711,7 +3717,7 @@
     projectiles.forEach((p) => giveMesh(p.key, p.mesh)); projectiles.length = 0;
     grenades.forEach((g) => giveMesh(g.key, g.mesh)); grenades.length = 0;
     disposeOthers();
-    P.team = 0; P.mate = null; P.alive = true; P.spect = false; paintMyColor();
+    P.team = 0; P.mates = []; P.alive = true; P.spect = false; paintMyColor();
     document.body.classList.remove('pvp'); $('pauseNote').classList.add('hidden');
     showTab('inicio');
     checkRotate();
@@ -3739,9 +3745,9 @@
     const won = res.w === P.team;
     let title, color, stats;
     if (mode === 'ffa') {
-      title = won ? (duo ? '¡GANÓ TU DÚO!' : '¡GANASTE LA BATALLA CAMPAL!') : `Quedaste ${P.place || 2}º de ${teamCount()}${duo ? ' dúos' : ''}`;
+      title = won ? (duo ? ({ 2: '¡GANÓ TU DÚO!', 3: '¡GANÓ TU TRÍO!', 4: '¡GANÓ TU ESCUADRÓN!' })[sqN] : '¡GANASTE LA BATALLA CAMPAL!') : `Quedaste ${P.place || 2}º de ${teamCount()}${duo ? ({ 2: ' dúos', 3: ' tríos', 4: ' escuadrones' })[sqN] : ''}`;
       color = won ? '#e0a800' : '#3a86ff';
-      stats = `Mapa: <b>${curMap.name}</b> · ${duo ? 'Dúos' : 'Solo'} · Tus eliminaciones: <b>${P.kills}</b>` + (won ? (duo ? '<br>¡Tu equipo fue el último en pie!' : '<br>¡Fuiste el último soldadito en pie!') : killerName ? `<br>Te eliminó <b>${escName(killerName)}</b>` : '');
+      stats = `Mapa: <b>${curMap.name}</b> · ${SQ_NAME[sqN]} · Tus eliminaciones: <b>${P.kills}</b>` + (won ? (duo ? '<br>¡Tu equipo fue el último en pie!' : '<br>¡Fuiste el último soldadito en pie!') : killerName ? `<br>Te eliminó <b>${escName(killerName)}</b>` : '');
     } else if (mode === 'pvp') {
       const wins = res.rw || RD.wins, n = pvpKind === '2v2' ? 2 : 3;
       title = won ? (pvpKind === '2v2' ? '¡GANÓ TU EQUIPO!' : '¡GANASTE!') : '¡Ganó ' + escName(pvpTeamName(res.w)) + '!';
@@ -3776,7 +3782,7 @@
   // Elegir modo (arriba de INICIAR) y, para la Batalla campal, la ventana de mapas
   if (cfg.mode !== 'ffa' && cfg.mode !== 'pvp') cfg.mode = 'teams';
   if (!['plaza', 'casa', 'barrio'].includes(cfg.map)) cfg.map = 'plaza';
-  if (cfg.squad !== 'duo') cfg.squad = 'solo';
+  if (!SQUADS[cfg.squad]) cfg.squad = 'solo';
   if (cfg.pvp !== '2v2') cfg.pvp = '3';
   function showModePick() {
     document.querySelectorAll('.modeCard').forEach((b) => b.classList.toggle('sel', b.dataset.mode === cfg.mode));
@@ -3784,7 +3790,7 @@
     $('armySub').textContent = cfg.mode === 'ffa' ? 'Batalla campal · ' + MAPS[cfg.map].name : cfg.mode === 'pvp' ? 'PvP · ' + (cfg.pvp === '2v2' ? '2 vs 2' : '1 vs 1 vs 1') : 'Por equipos · Jardín';
     document.querySelectorAll('.mapCard').forEach((b) => b.classList.toggle('sel', b.dataset.map === cfg.map));
     $('ffaImg').src = 'img/mapa-' + cfg.map + '.jpg';
-    $('ffaSub').textContent = cfg.mode === 'ffa' ? MAPS[cfg.map].name + ' · ' + (cfg.squad === 'duo' ? 'Dúos' : 'Solo') : '50 jugadores · tormenta';
+    $('ffaSub').textContent = cfg.mode === 'ffa' ? MAPS[cfg.map].name + ' · ' + SQ_NAME[SQUADS[cfg.squad]] : '50 jugadores · tormenta';
     $('pvpSub').textContent = (cfg.pvp === '2v2' ? '2 vs 2' : '1 vs 1 vs 1') + ' · por rondas';
     document.querySelectorAll('#squadPick button').forEach((b) => b.classList.toggle('sel', b.dataset.squad === cfg.squad));
     document.querySelectorAll('#pvpKinds button').forEach((b) => b.classList.toggle('sel', b.dataset.pvp === cfg.pvp));
@@ -4809,14 +4815,14 @@
     if (!d || typeof d !== 'object') return;
     if (['teams', 'ffa', 'pvp'].includes(d.m)) cfg.mode = d.m;
     if (['plaza', 'casa', 'barrio'].includes(d.map)) cfg.map = d.map;
-    cfg.squad = d.sq === 'duo' ? 'duo' : 'solo'; cfg.pvp = d.pv === '2v2' ? '2v2' : '3';
+    cfg.squad = SQUADS[d.sq] ? d.sq : 'solo'; cfg.pvp = d.pv === '2v2' ? '2v2' : '3';
     showModePick();
   }
   function modeChanged() { if (net.on && net.host) hostBroadcast({ t: 'pm', ...modeInfo() }); }
   const mmKey = () => (cfg.mode === 'ffa' ? 'bc-' + cfg.map + '-' + cfg.squad : cfg.mode === 'pvp' ? 'pv-' + cfg.pvp : 'eq');
   const modeCap = () => (cfg.mode === 'pvp' ? (cfg.pvp === '2v2' ? 4 : 3) : 8); // jugadores de verdad (el resto, bots)
   const partyLimit = () => (cfg.mode === 'pvp' ? (cfg.pvp === '2v2' ? 2 : 3) : PARTY_MAX);
-  const modeLabel = () => (cfg.mode === 'ffa' ? 'Batalla campal · ' + MAPS[cfg.map].name + ' · ' + (cfg.squad === 'duo' ? 'Dúos' : 'Solo')
+  const modeLabel = () => (cfg.mode === 'ffa' ? 'Batalla campal · ' + MAPS[cfg.map].name + ' · ' + SQ_NAME[SQUADS[cfg.squad]]
     : cfg.mode === 'pvp' ? 'PvP por rondas · ' + (cfg.pvp === '2v2' ? '2 vs 2' : '1 vs 1 vs 1') : 'Por equipos · Jardín');
   const mmId = (key, i) => NET_PREFIX + 'mm-' + key + '-' + i;
   const srMsg = () => ({ t: 'sr', e: r2(netNow() - SR.t0), n: net.on ? net.players.length : 1, cap: SR.cap, l: SR.label });
@@ -4972,7 +4978,7 @@
   function netPk(p) { if (isHostNet() && p) hostBroadcast({ t: 'pu', e: pkArr(p) }); }
   function hostSendStart() {
     const ro = soldiers.map((s) => [s.team, s === P ? myInfo().n : s.name, hexOf(s), s === P || s.remote ? 1 : 0, gunIdx(s === P ? curDef() : s.wdef || PISTOL), s === P ? inv.skin : s.skin || '']);
-    const base = { t: 'ms', mode, map: curMap.id, duo: duo ? 1 : 0, pk: pvpKind, ro, st: stormArr(), bx: boxState(), pks: pickups.map(pkArr), rd: mode === 'pvp' ? roundMsg() : null };
+    const base = { t: 'ms', mode, map: curMap.id, duo: duo ? 1 : 0, sq: sqN, pk: pvpKind, ro, st: stormArr(), bx: boxState(), pks: pickups.map(pkArr), rd: mode === 'pvp' ? roundMsg() : null };
     for (const s of soldiers) if (s.remote) netTo(s, { ...base, me: s.nid, sp: v3a(s.pos) });
   }
   function applyState(s, d) {
@@ -5132,10 +5138,10 @@
     document.body.classList.remove('account-open');
     clearInterval(FR.pollIv);
     NM = { host: false, ended: false };
-    mode = ['teams', 'ffa', 'pvp'].includes(d.mode) ? d.mode : 'teams'; duo = mode === 'ffa' && !!d.duo; pvpKind = d.pk === '2v2' ? '2v2' : '3';
+    mode = ['teams', 'ffa', 'pvp'].includes(d.mode) ? d.mode : 'teams'; sqN = mode === 'ffa' ? clamp(num(d.sq, d.duo ? 2 : 1) | 0, 1, 4) : 1; duo = sqN > 1; pvpKind = d.pk === '2v2' ? '2v2' : '3';
     setMap(MAPS[d.map] && !(mode === 'teams' && d.map !== 'jardin') ? d.map : mode === 'pvp' ? 'cubos' : mode === 'ffa' ? 'plaza' : 'jardin');
     disposeOthers();
-    P.team = num(ro[me][0]) | 0; P.nid = me; P.mate = null;
+    P.team = num(ro[me][0]) | 0; P.nid = me; P.mates = [];
     const marks = mode === 'teams' || duo || (mode === 'pvp' && pvpKind === '2v2');
     soldiers = ro.map((e, i) => {
       if (i === me) return P;
@@ -5150,7 +5156,7 @@
       return s;
     });
     bots = [];
-    if (duo) for (const s of soldiers) s.mate = soldiers.find((o) => o !== s && o.team === s.team) || null;
+    linkMates();
     P.cls = mode === 'pvp' ? CLASSES.fusilero : CLASSES[chosenClass]; P.maxHp = P.cls.hp;
     const rd = d.rd || {};
     Object.assign(RD, { n: num(rd.n, 1) | 0, lo: clamp(num(rd.lo) | 0, 0, LOADOUTS.length - 1), wins: [0, 1, 2].map((i) => num(rd.w && rd.w[i])), phase: 'fight', t: num(rd.tt, ROUND_TIME) });
