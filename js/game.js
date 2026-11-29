@@ -639,20 +639,27 @@
     plaza: { id: 'plaza', name: 'Plaza', players: 50, drop: 12, built: false, meshes: [], colliders: [], nav: null },
     casa: { id: 'casa', name: 'Casa', players: 50, drop: 12, built: false, meshes: [], colliders: [], nav: null },
     barrio: { id: 'barrio', name: 'Barrio', players: 50, drop: 12, built: false, meshes: [], colliders: [], nav: null },
-    cubos: { id: 'cubos', name: 'Cubos', built: false, meshes: [], colliders: [], nav: null, noNav: true }
+    cubos: { id: 'cubos', name: 'Cubos', built: false, meshes: [], colliders: [], nav: null }
   };
   let curMap = MAPS.jardin;
+  // Los mapas se arman siempre igual (números al azar con semilla): así todos los jugadores online ven lo mismo
+  function withSeed(key, fn) {
+    let seed = 7; for (const ch of key) seed = (Math.imul(seed, 31) + ch.charCodeAt(0)) | 0;
+    const real = Math.random;
+    Math.random = () => { seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+    try { fn(); } finally { Math.random = real; }
+  }
   function setMap(id) {
     const m = MAPS[id];
     if (!m.built) {
       colliders = m.colliders; colGrid = null; statics.length = 0;
-      ({ plaza: buildPlaza, casa: buildCasa, barrio: buildBarrio, cubos: buildCubos })[id]();
+      withSeed(id, ({ plaza: buildPlaza, casa: buildCasa, barrio: buildBarrio, cubos: buildCubos })[id]);
       mergeStatics();
 
       statics.forEach((s) => s.freezeWorldMatrix());
       m.meshes = statics.slice(); statics.length = 0;
       m.grid = colGrid = buildColGrid(m.colliders);
-      if (!m.noNav) m.nav = buildNav(m.bounds); // (en Cubos no hay bots)
+      if (!m.noNav) m.nav = buildNav(m.bounds);
       m.built = true;
     }
     for (const k in MAPS) if (MAPS[k] !== m) MAPS[k].meshes.forEach((s) => s.setEnabled(false));
@@ -1618,6 +1625,12 @@
   const FFA_COLORS = ['#ef233c', '#2fb344', '#ffbe0b', '#8338ec', '#ff70a6', '#fb5607', '#06d6a0', '#ff9f1c', '#9ef01a', '#f15bb5', '#8d5524', '#e9ecef', '#495057', '#00b4d8', '#c77dff', '#d00000', '#ffd6a5', '#6a994e', '#b5838d', '#f4a261', '#264653', '#e5989b', '#80ed99', '#ffafcc'];
   let duo = false; // Batalla campal en dúos (tú + un bot compañero)
   const mateOf = (s) => (duo ? s.mate || null : null);
+  let pvpKind = '3'; // PvP por rondas: '3' = 1 vs 1 vs 1, '2v2' = 2 contra 2
+  // Partida online: con NM = null juegas solo con bots. Con NM, el que armó la partida (host) decide todo
+  // (vida, eliminaciones, bots) y los demás (clientes) ven una copia que les va mandando.
+  let NM = null;
+  const isClient = () => !!(NM && !NM.host);
+  const isHostNet = () => !!(NM && NM.host);
 
   // Batalla campal: aparecés en un lugar al azar, lejos de los demás (en la Plaza caés desde el cielo)
   function ffaSpawn() {
@@ -1634,7 +1647,7 @@
   }
   function spawnPoint(team) {
     if (mode === 'ffa') return ffaSpawn();
-    if (mode === 'pvp') return pvpSpawn();
+    if (mode === 'pvp') return pvpSpawn(team);
     // en la parte de afuera de la mesa de su equipo
     const [dx, dz] = TEAM_DIR[team], c = baseCenter(team);
     for (let i = 0; i < 40; i++) {
@@ -1649,22 +1662,58 @@
   function respawn(s) {
     s.pos.copyFrom(spawnPoint(s.team)); s.vel.setAll(0);
     s.alive = true; s.hp = s.maxHp; s.spawnProt = mode === 'ffa' ? 3 : 1.5;
-    if (s === P && mode === 'pvp') { P.deathT = 0; netSpawn(); } s.yaw = Math.atan2(-s.pos.x, -s.pos.z); s.pitch = 0;
+    if (s === P) { P.deathT = 0; P.killer = null; P.fallSent = false; }
+    s.yaw = Math.atan2(-s.pos.x, -s.pos.z); s.pitch = 0;
+    if (s.remote) { if (s.tgt) s.tgt.copyFrom(s.pos); s.hasState = true; s.deadT = 0; }
     s.reloadT = 0; s.h = H; s.item = null; s.shieldT = 0; setShield(s, false);
     if (s === P) {
       P.weapons.forEach((w) => (w.ammo = w.def.mag)); P.nades = mode === 'teams' ? P.cls.nades : 0; P.crouch = false;
       showMsg(''); updateHud(true);
     } else {
-      if (mode === 'ffa') { s.wdef = PISTOL; s.nades = 0; }
+      if (mode === 'ffa') { s.wdef = PISTOL; s.nades = 0; } else if (mode === 'pvp') { s.wdef = gunDef(pick(LOADOUTS[RD.lo].guns)); s.nades = 0; }
       s.ammo = s.wdef.mag; s.target = null; s.route = null; s.lastSeen = null; s.pusher = Math.random() < 0.65; s.retreatT = 0; s.boxGoal = null; s.goal = null; s.deathT = 0; s.stuckT = 0;
       s.mesh.setEnabled(true); s.mesh.rotation.set(0, s.yaw, 0);
       if (s.marker) s.marker.setEnabled(true);
     }
   }
 
+  // Borra los soldaditos de la partida anterior (bots y otros jugadores), menos el tuyo
+  function disposeOthers() {
+    const all = new Set([...soldiers, ...bots]);
+    for (const s of all) {
+      if (s === P || !s.mesh) continue;
+      if (s.label) { s.label.material.emissiveTexture.dispose(); s.label.material.dispose(); s.label = null; }
+      removeCaster(s.mesh); s.mesh.dispose(); s.mesh = null;
+    }
+    bots = []; soldiers = [P];
+  }
+  // Triangulito celeste arriba de tus compañeros
+  function addMarker(b) {
+    const mk = BABYLON.MeshBuilder.CreateDisc('mk', { radius: 0.2, tessellation: 3 }, scene);
+    mk.material = mat('#8ec5ff', { emissive: '#3a86ff' }); mk.parent = b.mesh; mk.position.y = 2.25;
+    mk.rotation.z = -Math.PI / 2; mk.billboardMode = BABYLON.Mesh.BILLBOARDMODE_ALL; b.marker = mk;
+  }
   function createBots() {
-    bots.forEach((b) => { b.mesh.dispose(); });
-    bots = [];
+    disposeOthers();
+    if (mode === 'pvp') { // PvP por rondas: 1 vs 1 vs 1 o 2 vs 2 (los lugares sin jugador los ocupan bots)
+      const sizes = pvpKind === '2v2' ? [2, 2] : [1, 1, 1], used = new Set();
+      P.team = 0; P.mate = null; P.hex = PVP_COLORS[0];
+      sizes.forEach((n, team) => {
+        for (let i = 0; i < n - (team === 0 ? 1 : 0); i++) {
+          let nm = 'Soldadito';
+          for (let k = 0; k < 30; k++) { nm = pick(BOT_RANKS) + ' ' + pick(BOT_NOUNS); if (!used.has(nm)) break; }
+          used.add(nm);
+          const b = makeSoldier(team, true, nm);
+          b.skill = diff; b.wdef = WEAPONS[0]; b.hex = PVP_COLORS[team];
+          b.mesh = makeSoldierMesh(b.name, b.hex);
+          if (team === 0) addMarker(b);
+          b.strafeDir = Math.random() < 0.5 ? -1 : 1; b.think = Math.random() * 0.3; b.burst = 0; b.nadeCd = 99;
+          bots.push(b);
+        }
+      });
+      soldiers = [P, ...bots];
+      return;
+    }
     if (mode === 'ffa') { // todos contra todos: cada uno es su propio "equipo"
       const used = new Set();
       const botName = () => { for (let k = 0; k < 50; k++) { const n = pick(BOT_RANKS) + ' ' + pick(BOT_NOUNS); if (!used.has(n)) { used.add(n); return n; } } return 'Soldadito ' + (used.size + 1); };
@@ -1765,9 +1814,9 @@
           const head = hy > hitS.pos.y + hitS.h - 0.36;
           let dmg = p.dmg * (head ? 1.6 : 1);
           if (p.def.id === 'shotgun') { const dist = V3.Distance(new V3(hx, hy, hz), p.owner.pos); dmg *= clamp(1.25 - dist / 22, 0.3, 1); }
-          if (mode !== 'pvp') damage(hitS, dmg, p.owner, head, p.def.id);
-          else if (p.owner === P && hitS.remote) netHit(hitS, dmg, head, p.def.id); // online: el que dispara avisa el golpe
-          else puff(hx, hy, hz);
+          if (p.dmg <= 0) puff(hx, hy, hz); // tiro que solo se ve (online lo calcula otro)
+          else if (isClient()) { if (p.owner === P) netHit(hitS, dmg, head, p.def.id); else puff(hx, hy, hz); } // online: el que dispara avisa el golpe
+          else damage(hitS, dmg, p.owner, head, p.def.id);
         } else puff(hx, hy, hz);
         giveMesh(p.key, p.mesh); projectiles.splice(i, 1);
         continue;
@@ -1779,14 +1828,16 @@
     }
   }
 
-  function throwNade(owner, vel, mega = false) {
+  function throwNade(owner, vel, mega = false, pos0 = null, vis = false) {
     const key = mega ? 'mega' : 'nade';
     const m = takeMesh(key);
-    const pos = eyeOf(owner);
-    if (owner === P) pos.addInPlace(forwardVec().scale(0.6));
+    const pos = pos0 ? pos0.clone() : eyeOf(owner);
+    if (owner === P && !pos0) pos.addInPlace(forwardVec().scale(0.6));
     m.position.copyFrom(pos);
-    grenades.push({ pos, vel, owner, team: owner.team, t: mega ? 2.4 : 2.2, mesh: m, r: mega ? 0.3 : 0.18, key, mega });
+    // vis: canica que solo se ve (online, el daño lo calcula el host)
+    grenades.push({ pos, vel, owner, team: owner.team, t: mega ? 2.4 : 2.2, mesh: m, r: mega ? 0.3 : 0.18, key, mega, vis: vis || isClient() });
     sfx('throw', owner === P ? 1 : volAt(pos));
+    if (NM && !vis) netNade(owner, pos, vel, mega);
   }
   function nadeHits(g) {
     for (const c of queryBox(g.pos.x - g.r, g.pos.z - g.r, g.pos.x + g.r, g.pos.z + g.r, qD)) {
@@ -1824,7 +1875,7 @@
       if (!s.alive) continue;
       const c = chestOf(s), d = V3.Distance(c, g.pos);
       if (s === P && d < R * 1.8) shake = Math.max(shake, (g.mega ? 0.7 : 0.35) * (1 - d / (R * 1.8)));
-      if (d > R || s.team === g.team) continue;
+      if (d > R || s.team === g.team || g.vis) continue;
       const from = g.pos.add(new V3(0, g.mega ? 1.5 : 0.3, 0));
       if (!canSee(from, c) && !canSee(from, eyeOf(s))) continue;
       damage(s, g.mega ? 9999 : 115 * Math.pow(1 - d / R, 0.6), g.owner, false, g.mega ? 'mega' : 'nade');
@@ -1870,6 +1921,7 @@
     boxDrops++;
     confetti(new V3(p.x, 1.5, p.z), 1.5); sfx('clink', 1);
     showBanner('📦 ¡CAJA SORPRESA EN EL CENTRO!');
+    netBox();
   }
   function resetBoxes() {
     boxes.forEach((b) => { b.active = false; b.mesh.setEnabled(false); });
@@ -1880,8 +1932,8 @@
     const bx0 = boxes[0];
     if (!bx0.active && boxDrops < BOX_MAX) {
       dropT -= dt;
-      if (dropT <= 0) { showBoxWarn(''); placeBox(bx0); }
-      else if (dropT <= BOX_WARN) showBoxWarn(`📦 Caja sorpresa ${boxDrops + 1} de ${BOX_MAX} en el centro en ${Math.ceil(dropT)}…`);
+      if (dropT <= 0 && !isClient()) { showBoxWarn(''); placeBox(bx0); }
+      else if (dropT <= BOX_WARN) showBoxWarn(`📦 Caja sorpresa ${boxDrops + 1} de ${BOX_MAX} en el centro en ${Math.max(1, Math.ceil(dropT))}…`);
       else showBoxWarn('');
     } else if (!bx0.active) showBoxWarn('');
     for (const bx of boxes) {
@@ -1889,11 +1941,13 @@
       bx.spin += dt;
       bx.mesh.position.set(bx.pos.x, 1.1 + Math.sin(bx.spin * 2.5) * 0.2, bx.pos.z);
       bx.mesh.rotation.y = bx.spin * 1.4;
+      if (isClient()) continue; // online la caja la reparte el host
       for (const s of soldiers) {
         if (!s.alive || Math.hypot(s.pos.x - bx.pos.x, s.pos.z - bx.pos.z) > 1.5 || Math.abs(s.pos.y - bx.pos.y) > 2) continue;
         givePower(s, pick(Object.keys(POWERS)));
         bx.active = false; dropT = BOX_GAP; bx.mesh.setEnabled(false);
         confetti(bx.mesh.position, 1.2);
+        netBox();
         break;
       }
     }
@@ -1908,6 +1962,7 @@
       updateHud(true);
     }
     addNote(s, (s === P ? 'agarraste ' : 'agarró ') + pw.icon + ' ' + pw.name);
+    if (s.remote && isHostNet()) netTo(s, { t: 'pw', k: kind });
   }
   function setShield(s, on) {
     if (!s.shieldMesh && on) {
@@ -1924,7 +1979,7 @@
   function useItem(s, aimDir) {
     if (!s.alive || !s.item) return false;
     const kind = s.item; s.item = null;
-    if (kind === 'shield') { s.shieldT = SHIELD_TIME; setShield(s, true); sfx('reload'); }
+    if (kind === 'shield') { s.shieldT = SHIELD_TIME; setShield(s, true); sfx('reload'); if (s === P && isClient()) netSendHost({ t: 'use' }); }
     else if (kind === 'mega') throwNade(s, aimDir, true);
     if (s === P) updateHud(true);
     return true;
@@ -1936,7 +1991,7 @@
   }
   function updateShields(dt) {
     for (const s of soldiers) {
-      if (s.shieldT > 0) { s.shieldT -= dt; if (s.shieldT <= 0 || !s.alive) { s.shieldT = 0; setShield(s, false); } }
+      if (s.shieldT > 0 && !(s.remote && isClient())) { s.shieldT -= dt; if (s.shieldT <= 0 || !s.alive) { s.shieldT = 0; setShield(s, false); } }
     }
   }
 
@@ -1946,6 +2001,7 @@
   const PICKUP_KINDS = ['rifle', 'shotgun', 'dart', 'rifle', 'shotgun', 'nades'];
   const PICKUP_GAP = 22, PICKUP_COUNT = { plaza: 60, casa: 55, barrio: 70 };
   const pickups = [], pickupMasters = {};
+  let pickupSeq = 0;
   function clearPickups() { pickups.forEach((p) => { p.mesh.dispose(); p.ring.dispose(); }); pickups.length = 0; }
   function pickupSpot() {
     for (let i = 0; i < 40; i++) {
@@ -1963,7 +2019,7 @@
     p.ring.position.set(pos.x, pos.y + 0.06, pos.z);
   }
   function spawnPickup(kind, pos, temp = false) {
-    const p = { pos: new V3(), mesh: null, ring: pickupMasters.ring.createInstance('pkr'), spin: rand(0, 6), active: false, respawnT: 0, temp };
+    const p = { id: ++pickupSeq, pos: new V3(), mesh: null, ring: pickupMasters.ring.createInstance('pkr'), spin: rand(0, 6), active: false, respawnT: 0, temp };
     placePickup(p, kind, pos);
     pickups.push(p);
     return p;
@@ -1976,7 +2032,7 @@
   }
   const gunDef = (id) => ALL_GUNS.find((w) => w.id === id);
   function wantsPickup(s, p) {
-    if (s === P) return true;
+    if (s === P || s.remote) return true;
     if (p.kind === 'nades') return (s.nades || 0) < 3;
     return s.wdef === PISTOL;
   }
@@ -1993,24 +2049,28 @@
         if (i !== P.wi) switchWeapon(i); else updateHud(true);
       } else { s.wdef = def; s.ammo = def.mag; s.reloadT = 0; s.route = null; }
     }
+    if (s.remote && isHostNet()) netTo(s, { t: 'g', k: p.kind });
     sfx(s === P ? 'reload' : 'clink', s === P ? 1 : volAt(p.pos));
   }
   function updatePickups(dt) {
     for (let i = pickups.length - 1; i >= 0; i--) {
       const p = pickups[i];
       if (!p.active) {
+        if (isClient()) continue; // online las armas del piso las maneja el host
         if (p.temp) { p.mesh.dispose(); p.ring.dispose(); pickups.splice(i, 1); continue; }
         p.respawnT -= dt;
-        if (p.respawnT <= 0) placePickup(p, pick(PICKUP_KINDS), pickupSpot());
+        if (p.respawnT <= 0) { placePickup(p, pick(PICKUP_KINDS), pickupSpot()); netPk(p); }
         continue;
       }
       p.spin += dt;
       p.mesh.position.set(p.pos.x, p.pos.y + 0.9 + Math.sin(p.spin * 2.5) * 0.15, p.pos.z);
       p.mesh.rotation.y = p.spin * 1.6;
+      if (isClient()) continue;
       for (const s of soldiers) {
         if (!s.alive || Math.hypot(s.pos.x - p.pos.x, s.pos.z - p.pos.z) > 1.3 || Math.abs(s.pos.y - p.pos.y) > 1.6 || !wantsPickup(s, p)) continue;
         takePickup(s, p);
         p.active = false; p.respawnT = PICKUP_GAP; p.mesh.setEnabled(false); p.ring.setEnabled(false);
+        netPk(p);
         break;
       }
     }
@@ -2036,18 +2096,20 @@
   const tags = [];
   let tagMaster = null;
   function clearTags() { tags.forEach((t) => { t.mesh.dispose(); t.ring.dispose(); }); tags.length = 0; }
-  function dropTag(s) {
+  function dropTag(s, at = s.pos) {
     if (!tagMaster) {
       tagMaster = BABYLON.MeshBuilder.CreateCylinder('tag', { diameter: 0.9, height: 0.14, tessellation: 20 }, scene);
       tagMaster.rotation.x = Math.PI / 2; tagMaster.bakeCurrentTransformIntoVertices();
       tagMaster.material = mat('#e9ecef', { spec: 1, power: 64, emissive: '#5c6770' }); tagMaster.position.y = -999;
     }
     const mesh = tagMaster.createInstance('tagI'), ring = pickupMasters.ring.createInstance('tagR');
-    ring.position.set(s.pos.x, s.pos.y + 0.06, s.pos.z);
-    tags.push({ owner: s, pos: s.pos.clone(), mesh, ring, spin: 0, active: true });
+    ring.position.set(at.x, at.y + 0.06, at.z);
+    tags.push({ owner: s, pos: at.clone(), mesh, ring, spin: 0, active: true });
+    if (isHostNet()) hostBroadcast({ t: 'tg', o: s.nid, p: v3a(s.pos) });
   }
   function removeTag(owner) {
     for (let i = tags.length - 1; i >= 0; i--) if (tags[i].owner === owner) { tags[i].active = false; tags[i].mesh.dispose(); tags[i].ring.dispose(); tags.splice(i, 1); }
+    if (isHostNet()) hostBroadcast({ t: 'ut', o: owner.nid });
   }
   const tagOf = (s) => tags.find((t) => t.owner === s) || null;
   function updateTags(dt) {
@@ -2055,7 +2117,7 @@
       t.spin += dt;
       t.mesh.position.set(t.pos.x, t.pos.y + 1.0 + Math.sin(t.spin * 3) * 0.15, t.pos.z); t.mesh.rotation.y = t.spin * 2.4;
       const m = mateOf(t.owner);
-      if (!m || !m.alive) continue;
+      if (!m || !m.alive || isClient()) continue;
       if (Math.hypot(m.pos.x - t.pos.x, m.pos.z - t.pos.z) < 1.5 && Math.abs(m.pos.y - t.pos.y) < 1.8) { removeTag(t.owner); revive(t.owner, m); }
     }
   }
@@ -2079,6 +2141,7 @@
     addNote(s, 'volvió cayendo del cielo 🪂');
     if (s === P) { showBanner('🪂 ¡TU COMPAÑERO TE REVIVIÓ! 50 de vida'); showMsg(''); updateHud(true); }
     else if (mate === P) showBanner('🪂 ¡REVIVISTE A ' + s.name.toUpperCase() + '!');
+    if (isHostNet()) hostBroadcast({ t: 'rv', o: s.nid, m: mate.nid, p: v3a(s.pos) });
   }
 
   // ------------------------------------------------------------------
@@ -2127,12 +2190,12 @@
       storm.cx = storm.fx + (storm.toX - storm.fx) * k; storm.cz = storm.fz + (storm.toZ - storm.fz) * k; storm.r = storm.fr + (storm.toR - storm.fr) * k;
       if (storm.t <= 0) {
         storm.shrinking = false; storm.phase++;
-        if (STORM_PHASES[storm.phase]) { storm.t = STORM_PHASES[storm.phase][0]; stormPlan(); } else storm.t = Infinity;
+        if (STORM_PHASES[storm.phase]) { storm.t = STORM_PHASES[storm.phase][0]; if (!isClient()) stormPlan(); } else storm.t = Infinity;
       }
     }
     // golpes de la tormenta
     storm.hitT -= dt;
-    if (storm.hitT <= 0) {
+    if (storm.hitT <= 0 && !isClient()) {
       storm.hitT = (STORM_PHASES[storm.phase] || STORM_PHASES[STORM_PHASES.length - 1])[3];
       for (const s of soldiers) {
         if (!s.alive || !inStorm(s)) continue;
@@ -2202,7 +2265,7 @@
   let state = 'menu', gameTime = 0, shake = 0;
 
   function damage(t, amount, attacker, head, how) {
-    if (!t.alive || t.spawnProt > 0 || state !== 'playing') return;
+    if (isClient() || !t.alive || t.spawnProt > 0 || !simLive()) return;
     if (t.shieldT > 0) { // el escudo frena todo
       if (attacker === P) { hitmarker(false, true); sfx('clink', 1); }
       if (t === P) sfx('clink', 1);
@@ -2215,18 +2278,20 @@
     if (t.hp <= 0) kill(t, attacker, how, head);
   }
   function kill(t, attacker, how, head) {
+    if (isClient() || !t.alive) return; // online las eliminaciones las decide el host
     t.alive = false; t.hp = 0; t.deaths++;
     confetti(chestOf(t), 1);
     if (attacker && attacker.team !== t.team) { if (mode === 'teams') score[attacker.team]++; attacker.kills++; }
     addFeed(attacker, t, how, head);
     const ffa = mode === 'ffa';
     if (t === P) {
-      P.deathT = 3;
+      P.deathT = 3; P.killer = attacker && attacker !== P ? attacker : null;
       killerName = attacker && attacker !== P ? attacker.name : how === 'storm' ? 'la tormenta' : null;
     } else {
-      t.deathT = 0; t.respawnT = ffa ? Infinity : 4.5; // en la Batalla campal no se vuelve
+      t.deathT = 0; t.respawnT = ffa || mode === 'pvp' ? Infinity : 4.5; // en la Batalla campal y en las rondas no se vuelve
+      if (t.remote) t.deadT = 1.2;
       if (t.marker) t.marker.setEnabled(false);
-      if (ffa && t.wdef !== PISTOL) spawnPickup(t.wdef.id, t.pos, true); // suelta su arma
+      if (ffa && t.wdef && t.wdef !== PISTOL) netPk(spawnPickup(t.wdef.id, t.pos, true)); // suelta su arma
     }
     if (ffa) {
       const m = mateOf(t);
@@ -2236,10 +2301,14 @@
       if (!P.alive && !teamAlive(P.team) && P.outT == null) { P.place = teamsAlive() + 1; P.outT = 2.6; }
     }
     if (attacker === P && t !== P) { sfx('kill'); showBanner(head ? '¡TIRO A LA CABEZA! +1' : '¡ELIMINADO! +1'); }
+    if (isHostNet()) netKill(t, attacker, how, head);
     updateHud(true);
-    if (state === 'playing' && mode === 'teams' && score.some((v) => v >= WIN_SCORE)) endMatch();
-    if (state === 'playing' && ffa && teamAlive(P.team) && teamsAlive() <= 1) endMatch();
+    if (!simLive()) return;
+    if (mode === 'teams' && score.some((v) => v >= WIN_SCORE)) endMatch();
+    if (ffa && teamsAlive() <= 1 && (NM || teamAlive(P.team))) endMatch();
   }
+  // ¿La partida sigue corriendo? (online sigue aunque estés en pausa)
+  const simLive = () => state === 'playing' || (!!NM && !NM.ended && state === 'paused');
   let killerName = null;
 
   // ------------------------------------------------------------------
@@ -2250,17 +2319,17 @@
   // marcador: los 4 equipos, o en la Batalla campal cuántos quedan y tus eliminaciones
   let scoreEls = [];
   function setupScoreHud() {
-    $('stormInfo').classList.toggle('hidden', mode !== 'ffa');
+    $('stormInfo').classList.toggle('hidden', mode !== 'ffa' && mode !== 'pvp');
     document.body.classList.toggle('pvp', mode === 'pvp');
     if (mode === 'pvp') {
-      const list = [...pvpSol.values()].sort((a, b) => a.slot - b.slot);
-      hud.score.innerHTML = list.map((s) => `<span class="team" style="color:${s.hex}">${s === P ? 'TÚ' : escName(s.name).toUpperCase()} <b data-pk="${s.slot}">0</b></span>`).join('') + `<span class="goal">Meta: ${PVP_WIN}</span>`;
+      const n = pvpKind === '2v2' ? 2 : 3;
+      hud.score.innerHTML = [...Array(n).keys()].map((t) => `<span class="team" style="color:${PVP_LIGHT[t]}">${t === P.team ? '▶ ' : ''}${escName(pvpTeamName(t)).toUpperCase()} <b data-rw="${t}">★0</b></span>`).join('') + `<span class="goal">Gana el primero a ${PVP_WINS} rondas</span>`;
       scoreEls = [];
     } else if (mode === 'ffa') {
       hud.score.innerHTML = `<span class="team">QUEDAN <b id="ffaLeft">0</b></span><span class="team" style="color:#ffd23f">ELIMINACIONES <b id="ffaKills">0</b></span><span class="goal ffa">${curMap.name} · ${duo ? 'Dúos' : 'Solo'}</span>`;
       scoreEls = [];
     } else {
-      hud.score.innerHTML = TEAM_NAME.map((n, t) => `<span class="team" style="color:${TEAM_LIGHT[t]}">${n.toUpperCase()} <b id="sc${t}">0</b></span>`).join('') + `<span class="goal">Meta: ${WIN_SCORE}</span>`;
+      hud.score.innerHTML = TEAM_NAME.map((n, t) => `<span class="team" style="color:${TEAM_LIGHT[t]}">${t === P.team ? '▶ ' : ''}${n.toUpperCase()} <b id="sc${t}">0</b></span>`).join('') + `<span class="goal">Meta: ${WIN_SCORE}</span>`;
       scoreEls = TEAM_NAME.map((n, t) => $('sc' + t));
     }
   }
@@ -2273,14 +2342,14 @@
   function updateHud(force) {
     const w = P.weapons[P.wi];
     const left = mode === 'ffa' ? aliveCount() : 0;
-    const pk = mode === 'pvp' ? [...pvpSol.values()].map((s) => s.slot + ':' + s.kills).join(',') : '';
+    const pk = mode === 'pvp' ? RD.wins.join(',') + ':' + RD.n : '';
     const key = [score.join(','), pk, left, P.kills, Math.ceil(P.hp), P.wi, w.ammo, P.nades, P.reloadT > 0, P.item, Math.ceil(P.shieldT || 0), P.weapons.length].join('|');
     if (!force && key === lastHudKey) return;
     lastHudKey = key;
     if (mode === 'ffa') { $('ffaLeft').textContent = left; $('ffaKills').textContent = P.kills; }
     if (mode === 'pvp') {
-      const lead = Math.max(0, ...[...pvpSol.values()].map((s) => s.kills));
-      hud.score.querySelectorAll('[data-pk]').forEach((el) => { const s = pvpSol.get(+el.dataset.pk); if (!s) return; el.textContent = s.kills; el.parentNode.classList.toggle('lead', lead > 0 && s.kills === lead); });
+      const lead = Math.max(...RD.wins);
+      hud.score.querySelectorAll('[data-rw]').forEach((el) => { const t = +el.dataset.rw; el.textContent = '★' + (RD.wins[t] || 0); el.parentNode.classList.toggle('lead', lead > 0 && RD.wins[t] === lead); });
     }
     scoreEls.forEach((el, t) => { el.textContent = score[t]; });
     const lead = Math.max(...score);
@@ -2307,16 +2376,17 @@
     const icon = { rifle: '•', shotgun: '▮', dart: '➶', pistol: '·', nade: '●', mega: '💣', fall: '↓' }[how] || '•';
     const div = document.createElement('div');
     if (how === 'storm') div.innerHTML = `${nameTag(vic)} 🌪 no aguantó la tormenta`;
+    else if (how === 'left') div.innerHTML = `${nameTag(vic)} se fue de la partida`;
     else if (!att || att === vic) div.innerHTML = `${nameTag(vic)} se cayó al pasto`;
     else div.innerHTML = `${nameTag(att)} ${icon}${head ? '✪' : ''} ${nameTag(vic)}`;
     if (mode === 'ffa' && state === 'playing') div.innerHTML += ` <small>· quedan ${aliveCount()}</small>`;
     pushFeed(div);
   }
   function nameTag(s) {
-    if (s === P) return `<span class="me">${s.name}</span>`;
-    if (mode === 'ffa') return `<span style="color:${s.hex};font-weight:700">${s.name}${s === mateOf(P) ? ' (compañero)' : ''}</span>`;
+    if (s === P) return `<span class="me">Tú</span>`;
+    if (mode === 'ffa') return `<span style="color:${s.hex};font-weight:700">${escName(s.name)}${s === mateOf(P) ? ' (compañero)' : ''}</span>`;
     if (mode === 'pvp') return `<span style="color:${s.hex};font-weight:700">${escName(s.name)}</span>`;
-    return `<span class="t${s.team}">${s.name}</span>`;
+    return `<span class="t${s.team}">${escName(s.name)}</span>`;
   }
   function pushFeed(div) {
     hud.feed.prepend(div);
@@ -2619,7 +2689,7 @@
     if (def.pellets > 1) spread = def.spread;
     const dirs = [];
     for (let i = 0; i < def.pellets; i++) { const d = jitter(base, spread); dirs.push(d); spawnProjectile(P, def, origin, d, 1); }
-    if (mode === 'pvp') netShot(origin, dirs);
+    if (NM) netShot(origin, dirs, def);
     sfx(def.sound);
     P.pitch -= def.kick * (P.crouch ? 0.6 : 1); vmKick = 1;
     if (w.ammo === 0) startReload();
@@ -2637,18 +2707,26 @@
       if (P.outT != null) {
         P.outT -= dt;
         showMsg((killerName ? '¡Te eliminó ' + killerName + '!' : '¡Quedaste fuera!') + '\nPuesto ' + P.place + 'º de ' + teamCount());
-        if (P.outT <= 0) { P.outT = null; endMatch(); }
-      } else showMsg(P.waiting ? 'Tu compañero puede revivirte:\ntiene que pasar por arriba de tu chapita' : 'Tu compañero sigue peleando…');
+        if (P.outT <= 0) { P.outT = null; if (NM) P.spect = true; else endMatch(); } // online te quedas mirando hasta que termine
+      } else if (P.spect) showMsg('Quedaste ' + P.place + 'º · Mirando cómo sigue la partida…');
+      else showMsg(P.waiting ? 'Tu compañero puede revivirte:\ntiene que pasar por arriba de tu chapita' : 'Tu compañero sigue peleando…');
+      return;
+    }
+    if (!P.alive && mode === 'pvp') { // por rondas: esperas mirando a los demás
+      P.deathT -= dt;
+      showMsg((killerName ? '¡Te eliminó ' + killerName + '!' : '¡Te eliminaron!') + '\nEspera a que termine la ronda…');
       return;
     }
     if (!P.alive) {
       P.deathT -= dt;
       showMsg((killerName ? '¡Te eliminó ' + killerName + '!' : '¡Te caíste al pasto!') + '\nVuelves en ' + Math.max(1, Math.ceil(P.deathT)) + '…');
-      if (P.deathT <= 0) respawn(P);
+      if (P.deathT <= 0) { respawn(P); if (isClient()) netSpawn(); }
       return;
     }
     P.spawnProt = Math.max(0, P.spawnProt - dt);
+    const act = state === 'playing'; // online en pausa la partida sigue, pero tu soldadito se queda quieto
     let mx = 0, mz = 0;
+    if (act) {
     if (keys.KeyW || keys.ArrowUp) mz += 1;
     if (keys.KeyS || keys.ArrowDown) mz -= 1;
     if (keys.KeyD || keys.ArrowRight) mx += 1;
@@ -2665,23 +2743,28 @@
         P.pitch = clamp(P.pitch + curve(ry) * 2.2 * cfg.sens * slow * zoom * dt, -1.45, 1.45);
       }
     }
+    }
     const len = Math.hypot(mx, mz); if (len > 1) { mx /= len; mz /= len; }
     P.crouch = !!(keys.KeyC || P.crouchToggle);
     const wantH = P.crouch ? H_CROUCH : H;
     if (wantH > P.h) { const oh = P.h; P.h = wantH; if (collidesAny(P)) { P.h = oh; P.crouch = true; } } else P.h = wantH;
-    const sprint = (keys.ShiftLeft || keys.ShiftRight || (touchMode && Math.hypot(sticks.L.x, sticks.L.y) > 0.95 && mz > 0.7)) && !P.crouch && mz > 0;
+    const sprint = act && (keys.ShiftLeft || keys.ShiftRight || (touchMode && Math.hypot(sticks.L.x, sticks.L.y) > 0.95 && mz > 0.7)) && !P.crouch && mz > 0;
     const speed = P.cls.speed * (sprint ? 1.4 : 1) * (P.crouch ? 0.5 : 1) * (aimDown ? 0.6 : 1);
     const fx = Math.sin(P.yaw), fz = Math.cos(P.yaw);
     const tx = (fz * mx + fx * mz) * speed, tz = (-fx * mx + fz * mz) * speed;
     const k = Math.min(1, (P.onGround ? 14 : 2.5) * dt);
     P.vel.x += (tx - P.vel.x) * k; P.vel.z += (tz - P.vel.z) * k;
-    if (jumpPressed && P.onGround) { P.vel.y = P.cls.jump * (P.crouch ? 0.8 : 1); sfx('jump'); }
+    if (jumpPressed && P.onGround && act) { P.vel.y = P.cls.jump * (P.crouch ? 0.8 : 1); sfx('jump'); }
     jumpPressed = false;
     moveBody(P, dt);
-    if (P.pos.y < -18) { if (mode === 'pvp') respawn(P); else kill(P, null, 'fall'); return; }
+    if (P.pos.y < -18) {
+      if (isClient()) { if (!P.fallSent) { P.fallSent = true; netSendHost({ t: 'fall' }); } P.vel.setAll(0); P.pos.y = -18; } // online avisa al host
+      else kill(P, null, 'fall');
+      return;
+    }
 
     // vida que se recupera sola si no recibes daño (online la maneja el creador de la sala)
-    if (mode !== 'pvp' && gameTime - P.lastHurtT > 4 && P.hp < P.maxHp) P.hp = Math.min(P.maxHp, P.hp + 14 * dt);
+    if (!isClient() && mode !== 'pvp' && gameTime - P.lastHurtT > 4 && P.hp < P.maxHp) P.hp = Math.min(P.maxHp, P.hp + 14 * dt);
 
     // recarga
     if (P.reloadT > 0) {
@@ -2692,8 +2775,8 @@
     const def = curDef();
     // en la compu: clic izquierdo o la tecla E (sirve si el touchpad de la notebook
     // se apaga mientras apretás WASD)
-    let firing = mouseDown || (!touchMode && !!keys.KeyE);
-    if (touchMode) {
+    let firing = act && (mouseDown || (!touchMode && !!keys.KeyE));
+    if (touchMode && act) {
       const onTarget = enemyInSights(def.range * 0.8);
       hud.cross.classList.toggle('on', onTarget);
       firing = firing || (cfg.fire === 'manual' ? touchFire : onTarget);
@@ -2723,7 +2806,7 @@
   }
   // Adónde va un bot cuando no ve enemigos: al círculo, a una base enemiga, a un cruce o a cuidar la suya
   function goalCandidate(b) {
-    if (mode === 'ffa') return curMap.nav.randomPoint();
+    if (mode !== 'teams') return curMap.nav.randomPoint();
     const r = Math.random();
     if (r < 0.25) { const a = rand(0, Math.PI * 2), d = rand(4, CIRCLE_R - 3); return { x: Math.cos(a) * d, z: Math.sin(a) * d }; }
     if (r < 0.5) { // una base enemiga (nunca la propia)
@@ -2760,14 +2843,14 @@
     if ((b.nades || 0) === 0 && Math.random() < 0.25) { const pk = nearPickup(b, 30, false); if (pk && pk.kind === 'nades') return { x: pk.pos.x, y: pk.pos.y, z: pk.pos.z }; }
     if (Math.random() < (aliveCount() <= 5 ? 0.75 : 0.35)) { // cuando quedan pocos, salen a buscarse
       let best = null, bd = Infinity;
-      for (const s of soldiers) { if (s === b || !s.alive) continue; const d = Math.hypot(s.pos.x - b.pos.x, s.pos.z - b.pos.z) + Math.abs(s.pos.y - b.pos.y) * 4; if (d < bd) { bd = d; best = s; } }
+      for (const s of soldiers) { if (s === b || !s.alive || s.team === b.team) continue; const d = Math.hypot(s.pos.x - b.pos.x, s.pos.z - b.pos.z) + Math.abs(s.pos.y - b.pos.y) * 4; if (d < bd) { bd = d; best = s; } }
       if (best && inZone(best.pos.x, best.pos.z, 0)) return { x: best.pos.x, y: best.pos.y, z: best.pos.z };
     }
     return storm.on ? zonePoint(b) : curMap.nav.randomPoint();
   }
-  const goalOk = (g) => mode === 'ffa' || (walkable(g.x, g.z, 0.6) && freeSpot(g.x, g.z));
+  const goalOk = (g) => mode !== 'teams' || (walkable(g.x, g.z, 0.6) && freeSpot(g.x, g.z));
   function pickGoal(b) {
-    if (mode === 'ffa') { b.goal = ffaGoal(b); return b.goal; }
+    if (mode !== 'teams') { b.goal = ffaGoal(b); return b.goal; }
     let best = null, bestScore = Infinity;
     for (let i = 0; i < 6; i++) {
       const g = goalCandidate(b);
@@ -2804,7 +2887,7 @@
     return [dx / d, dz / d];
   }
   function planRoute(b, goal) {
-    if (mode === 'ffa') return curMap.nav.route(b.pos.x, b.pos.y, b.pos.z, goal.x, goal.y ?? b.pos.y, goal.z);
+    if (mode !== 'teams') return curMap.nav.route(b.pos.x, b.pos.y, b.pos.z, goal.x, goal.y ?? b.pos.y, goal.z);
     return findRoute(b.pos.x, b.pos.z, goal.x, goal.z);
   }
   // Freno de seguridad: los bots no caminan hacia el borde de una mesa o un puente
@@ -2833,7 +2916,7 @@
     b.retreatT = Math.max(0, (b.retreatT || 0) - dt);
     b.boxCd = (b.boxCd || 0) - dt;
     // se curan solos si nadie les pega un rato (igual que el jugador)
-    if (gameTime - b.lastHurtT > 5 && b.hp < b.maxHp) b.hp = Math.min(b.maxHp, b.hp + 12 * dt);
+    if (mode !== 'pvp' && gameTime - b.lastHurtT > 5 && b.hp < b.maxHp) b.hp = Math.min(b.maxHp, b.hp + 12 * dt);
     b.alertT = Math.max(0, (b.alertT || 0) - dt);
     b.nadeCd -= dt;
     b.think -= dt;
@@ -2959,7 +3042,9 @@
     const base = aim.subtract(origin).normalize();
     const moving = Math.hypot(t.vel.x, t.vel.z) > 2 ? 1.4 : 1;
     const err = jitter(base, b.skill.spread * moving);
-    for (let i = 0; i < def.pellets; i++) spawnProjectile(b, def, origin, jitter(err, def.spread), b.skill.dmg * (mode === 'ffa' ? 0.45 : 1));
+    const dirs = [];
+    for (let i = 0; i < def.pellets; i++) { const d = jitter(err, def.spread); dirs.push(d); spawnProjectile(b, def, origin, d, b.skill.dmg * (mode === 'ffa' ? 0.45 : mode === 'pvp' ? 0.6 : 1)); }
+    if (isHostNet()) queueShot(b, def, origin, dirs);
     sfx(def.sound, volAt(origin));
     // ráfagas cortas
     b.burst = (b.burst || 0) + 1;
@@ -2976,9 +3061,18 @@
   const thirdPerson = () => cfg.cam === 'third' && state !== 'menu';
   const headPos = () => new V3(P.pos.x, P.pos.y + P.eyeH, P.pos.z);
   let photoCam = null; // solo para sacar fotos de los mapas
+  // A quién mira la cámara cuando te eliminaron: tu compañero, el que te eliminó o cualquiera que siga en pie
+  function specTarget() {
+    if (mode === 'ffa') { const m = mateOf(P); if (m && m.alive) return m; if (!P.spect) return null; }
+    else if (mode !== 'pvp' || P.deathT > 1.6) return null;
+    for (const s of soldiers) if (s !== P && s.alive && s.team === P.team) return s;
+    if (P.killer && P.killer.alive) return P.killer;
+    for (const s of soldiers) if (s !== P && s.alive) return s;
+    return null;
+  }
   function updateCamera(dt) {
-    const mateCam = mode === 'ffa' && !P.alive && state !== 'menu' && mateOf(P);
-    if (mateCam && mateCam.alive) { // mirás a tu compañero mientras esperás
+    const mateCam = !P.alive && state !== 'menu' && specTarget();
+    if (mateCam) { // mirás a tu compañero (o a otro jugador) mientras esperás
       const m = mateCam, head = new V3(m.pos.x, m.pos.y + 1.6, m.pos.z);
       const off = new V3(-Math.sin(m.yaw) * 4.5, 1.6, -Math.cos(m.yaw) * 4.5);
       const t = Math.max(0.15, segWorld(head, off) - 0.08);
@@ -3076,30 +3170,52 @@
   }
   $('tabs').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) { initAudio(); sfx('swap'); showTab(b.dataset.tab); } });
 
+  // Arranca una partida. Sin nadie más es contra bots; si eres el host de una partida online,
+  // los lugares de los otros jugadores se les quitan a bots y después se les avisa a todos.
+  const myHex = () => (mode === 'teams' && state !== 'menu' ? TEAM_HEX[P.team] : mode === 'pvp' ? PVP_COLORS[P.team] : '#5aa2ff');
+  function paintMyColor() { if (P.mesh) P.mesh.material = plastic(myHex()); }
+  function startWeapons() {
+    if (mode === 'ffa') return [{ def: PISTOL, ammo: PISTOL.mag }];
+    if (mode === 'pvp') return LOADOUTS[RD.lo].guns.map((id) => { const def = gunDef(id); return { def, ammo: def.mag }; });
+    return WEAPONS.map((def) => ({ def, ammo: def.mag }));
+  }
   function startMatch() {
-    if (cfg.mode === 'pvp') { openOnline(); return; } // el PvP online se arranca desde su sala
     initAudio();
     diff = DIFFS[chosenDiff];
-    mode = cfg.mode === 'ffa' ? 'ffa' : 'teams';
+    mode = cfg.mode === 'ffa' ? 'ffa' : cfg.mode === 'pvp' ? 'pvp' : 'teams';
     duo = mode === 'ffa' && cfg.squad === 'duo';
-    setMap(mode === 'ffa' ? (MAPS[cfg.map] && cfg.map !== 'jardin' ? cfg.map : 'plaza') : 'jardin');
-    P.cls = CLASSES[chosenClass]; P.maxHp = P.cls.hp;
-    P.weapons = mode === 'ffa' ? [{ def: PISTOL, ammo: PISTOL.mag }] : WEAPONS.map((def) => ({ def, ammo: def.mag }));
-    P.wi = 0; buildSlots(); setupScoreHud(); clearPickups();
+    pvpKind = cfg.pvp === '2v2' ? '2v2' : '3';
+    setMap(mode === 'ffa' ? (['plaza', 'casa', 'barrio'].includes(cfg.map) ? cfg.map : 'plaza') : mode === 'pvp' ? 'cubos' : 'jardin');
+    P.cls = mode === 'pvp' ? CLASSES.fusilero : CLASSES[chosenClass]; P.maxHp = P.cls.hp;
+    Object.assign(RD, { n: 0, lo: 0, wins: [0, 0, 0], phase: 'fight', t: ROUND_TIME });
+    P.weapons = startWeapons(); P.wi = 0; buildSlots(); clearPickups();
     createBots();
+    if (NM) adoptHumans(); // online: los otros jugadores ocupan el lugar de algunos bots
+    soldiers.forEach((s, i) => { s.nid = i; });
+    setupScoreHud();
     score.fill(0);
     projectiles.forEach((p) => giveMesh(p.key, p.mesh)); projectiles.length = 0;
     grenades.forEach((g) => giveMesh(g.key, g.mesh)); grenades.length = 0;
-    soldiers.forEach((s) => { s.kills = 0; s.deaths = 0; s.alive = false; s.revives = duo ? 1 : 0; });
-    P.place = null; P.outT = null; P.waiting = false; clearTags(); stormInit();
+    soldiers.forEach((s) => { s.kills = 0; s.deaths = 0; s.alive = false; s.revives = duo ? 1 : 0; s.outSent = false; s.gone = false; });
+    P.place = null; P.outT = null; P.waiting = false; P.spect = false; clearTags(); stormInit();
     soldiers.forEach((s) => respawn(s));
+    if (mode === 'pvp') roundStart(true);
     P.wi = 0; P.crouchToggle = false; $('bCrouch').classList.remove('on');
     hud.feed.innerHTML = '';
     resetBoxes();
     setupPickups();
-    gameTime = 0; P.nextShot = 0; P.reloadT = 0; lastHudKey = '';
+    gameTime = 0; P.nextShot = 0; P.reloadT = 0; lastHudKey = ''; killerName = null; netLastHp = P.hp;
+    $('pauseNote').classList.toggle('hidden', !NM);
+    $('pauseNote').textContent = isHostNet() ? 'Online la partida sigue mientras estás en pausa. Si sales, se termina para todos.' : 'Online la partida sigue mientras estás en pausa.';
     resume();
+    paintMyColor();
+    if (NM) hostSendStart();
+    startBanner();
+  }
+  function startBanner() {
     if (mode === 'ffa') showBanner('🪂 ¡A ' + (curMap.id === 'casa' ? 'LA CASA' : curMap.id === 'barrio' ? 'EL BARRIO' : 'LA PLAZA') + '! Agarra armas del piso');
+    else if (mode === 'pvp') showBanner('🧊 RONDA 1 · ' + LOADOUTS[RD.lo].name.toUpperCase());
+    else if (NM) showBanner('¡TU EQUIPO ES EL ' + TEAM_NAME[P.team].toUpperCase() + '!');
   }
   function resume() {
     state = 'playing';
@@ -3121,42 +3237,66 @@
     ui.pause.classList.remove('hidden'); ui.touch.classList.add('hidden');
     if (document.pointerLockElement) document.exitPointerLock();
   }
-  function toMenu(keepNet) {
-    if (mode === 'pvp') { pvpCleanup(); P.team = 0; }
-    if (net.on && keepNet !== true) netLeave(null, true);
+  function toMenu() {
+    if (NM) leaveNetMatch(); // online: avisa que te fuiste (si eres el host, se termina para todos)
+    NM = null;
     state = 'menu';
     ui.pause.classList.add('hidden'); ui.over.classList.add('hidden'); ui.hud.classList.add('hidden'); ui.touch.classList.add('hidden');
     ui.menu.classList.remove('hidden'); document.body.classList.remove('playing');
     setMap('jardin'); clearPickups(); clearTags(); mode = 'teams'; storm.on = false; if (stormWall) { stormWall.setEnabled(false); stormNext.setEnabled(false); } hud.stormfx.classList.remove('on');
     projectiles.forEach((p) => giveMesh(p.key, p.mesh)); projectiles.length = 0;
     grenades.forEach((g) => giveMesh(g.key, g.mesh)); grenades.length = 0;
-    bots.forEach((b) => b.mesh.setEnabled(false));
+    disposeOthers();
+    P.team = 0; P.mate = null; P.alive = true; P.spect = false; paintMyColor();
+    document.body.classList.remove('pvp'); $('pauseNote').classList.add('hidden');
     showTab('inicio');
     checkRotate();
+    refreshLobby();
   }
+  // Fin de la partida: el que manda (tú solo, o el host online) arma el resultado y se lo pasa a todos
   function endMatch() {
-    state = 'over'; $('again').textContent = 'Jugar otra vez';
+    if (isClient()) return;
+    const res = { mode };
+    if (mode === 'ffa') { const a = soldiers.find((s) => s.alive); res.w = a && teamsAlive() <= 1 ? a.team : -1; }
+    else if (mode === 'pvp') { res.rw = RD.wins.slice(); res.w = res.rw.indexOf(Math.max(...res.rw)); }
+    else { res.sc = score.slice(); res.w = res.sc.indexOf(Math.max(...res.sc)); }
+    if (isHostNet()) hostBroadcast({ t: 'end', ...res });
+    showResult(res);
+  }
+  function pvpTeamName(t) {
+    if (pvpKind === '2v2') return ['Azul', 'Rojo'][t] || '';
+    if (t === P.team) return 'Tú';
+    const s = soldiers.find((o) => o.team === t);
+    return s ? s.name : '';
+  }
+  function showResult(res) {
+    if (state === 'over') return;
+    state = 'over'; if (NM) NM.ended = true;
+    const won = res.w === P.team;
+    let title, color, stats;
     if (mode === 'ffa') {
-      const won = teamAlive(P.team);
-      $('overTitle').textContent = won ? (duo ? '¡GANÓ TU DÚO!' : '¡GANASTE LA BATALLA CAMPAL!') : `Quedaste ${P.place}º de ${teamCount()}${duo ? ' dúos' : ''}`;
-      $('overTitle').style.color = won ? '#e0a800' : '#3a86ff';
-      accAddGame(won, P.kills);
-      $('overStats').innerHTML = `Mapa: <b>${curMap.name}</b> · ${duo ? 'Dúos' : 'Solo'} · Tus eliminaciones: <b>${P.kills}</b>` + (won ? (duo ? '<br>¡Tu equipo fue el último en pie!' : '<br>¡Fuiste el último soldadito en pie!') : killerName ? `<br>Te eliminó <b>${killerName}</b>` : '');
-      ui.over.classList.remove('hidden'); ui.touch.classList.add('hidden');
-      sfx(won ? 'win' : 'lose');
-      if (won) for (let i = 0; i < 4; i++) confetti(new V3(P.pos.x + rand(-3, 3), P.pos.y + 3, P.pos.z + rand(-3, 3)), 2);
-      if (document.pointerLockElement) document.exitPointerLock();
-      wantsLock = false; mouseDown = false;
-      return;
+      title = won ? (duo ? '¡GANÓ TU DÚO!' : '¡GANASTE LA BATALLA CAMPAL!') : `Quedaste ${P.place || 2}º de ${teamCount()}${duo ? ' dúos' : ''}`;
+      color = won ? '#e0a800' : '#3a86ff';
+      stats = `Mapa: <b>${curMap.name}</b> · ${duo ? 'Dúos' : 'Solo'} · Tus eliminaciones: <b>${P.kills}</b>` + (won ? (duo ? '<br>¡Tu equipo fue el último en pie!' : '<br>¡Fuiste el último soldadito en pie!') : killerName ? `<br>Te eliminó <b>${escName(killerName)}</b>` : '');
+    } else if (mode === 'pvp') {
+      const wins = res.rw || RD.wins, n = pvpKind === '2v2' ? 2 : 3;
+      title = won ? (pvpKind === '2v2' ? '¡GANÓ TU EQUIPO!' : '¡GANASTE!') : '¡Ganó ' + escName(pvpTeamName(res.w)) + '!';
+      color = won ? '#e0a800' : PVP_COLORS[res.w] || '#3a86ff';
+      stats = 'Rondas ganadas: ' + [...Array(n).keys()].map((t) => `<b style="color:${PVP_COLORS[t]}">${escName(pvpTeamName(t))}</b> ${wins[t] || 0}`).join(' · ') + `<br>Tus eliminaciones: <b>${P.kills}</b> · Veces que caíste: <b>${P.deaths}</b>`;
+    } else {
+      const sc = res.sc || score, w = res.w >= 0 ? res.w : 0;
+      title = won ? '¡VICTORIA ' + TEAM_NAME[P.team].toUpperCase() + '!' : 'Ganó el equipo ' + TEAM_NAME[w];
+      color = TEAM_HEX[w];
+      const order = TEAM_NAME.map((n, t) => t).sort((a, b) => sc[b] - sc[a]);
+      stats = order.map((t, i) => `${i + 1}º <b style="color:${TEAM_HEX[t]}">${TEAM_NAME[t]}${t === P.team ? ' (tú)' : ''}</b> ${sc[t]}`).join(' · ') +
+        `<br>Tus eliminaciones: <b>${P.kills}</b> · Veces que caíste: <b>${P.deaths}</b>`;
     }
-    const winner = score.indexOf(Math.max(...score)), won = winner === 0;
-    $('overTitle').textContent = won ? '¡VICTORIA AZUL!' : 'Ganó el equipo ' + TEAM_NAME[winner];
-    $('overTitle').style.color = TEAM_HEX[winner];
+    if (res.alone) stats = 'El que armó la partida se fue.<br>' + stats;
+    $('overTitle').textContent = title; $('overTitle').style.color = color;
+    $('overStats').innerHTML = stats;
     accAddGame(won, P.kills);
-    const order = TEAM_NAME.map((n, t) => t).sort((a, b) => score[b] - score[a]);
-    $('overStats').innerHTML = order.map((t, i) => `${i + 1}º <b style="color:${TEAM_HEX[t]}">${TEAM_NAME[t]}</b> ${score[t]}`).join(' · ') +
-      `<br>Tus eliminaciones: <b>${P.kills}</b> · Veces que caíste: <b>${P.deaths}</b>`;
-    ui.over.classList.remove('hidden'); ui.touch.classList.add('hidden');
+    overButtons();
+    ui.over.classList.remove('hidden'); ui.touch.classList.add('hidden'); ui.pause.classList.add('hidden');
     sfx(won ? 'win' : 'lose');
     if (won) for (let i = 0; i < 4; i++) confetti(new V3(P.pos.x + rand(-3, 3), P.pos.y + 3, P.pos.z + rand(-3, 3)), 2);
     if (document.pointerLockElement) document.exitPointerLock();
@@ -3169,26 +3309,37 @@
   if (cfg.mode !== 'ffa' && cfg.mode !== 'pvp') cfg.mode = 'teams';
   if (!['plaza', 'casa', 'barrio'].includes(cfg.map)) cfg.map = 'plaza';
   if (cfg.squad !== 'duo') cfg.squad = 'solo';
+  if (cfg.pvp !== '2v2') cfg.pvp = '3';
   function showModePick() {
     document.querySelectorAll('.modeCard').forEach((b) => b.classList.toggle('sel', b.dataset.mode === cfg.mode));
     document.querySelectorAll('.mapCard').forEach((b) => b.classList.toggle('sel', b.dataset.map === cfg.map));
     $('ffaImg').src = 'img/mapa-' + cfg.map + '.jpg';
     $('ffaSub').textContent = cfg.mode === 'ffa' ? MAPS[cfg.map].name + ' · ' + (cfg.squad === 'duo' ? 'Dúos' : 'Solo') : '50 jugadores · tormenta';
+    $('pvpSub').textContent = (cfg.pvp === '2v2' ? '2 vs 2' : '1 vs 1 vs 1') + ' · por rondas';
     document.querySelectorAll('#squadPick button').forEach((b) => b.classList.toggle('sel', b.dataset.squad === cfg.squad));
+    document.querySelectorAll('#pvpKinds button').forEach((b) => b.classList.toggle('sel', b.dataset.pvp === cfg.pvp));
   }
+  // En el grupo de un amigo, el modo lo elige el líder
+  const modeLocked = () => net.on && !net.host;
   $('modePick').addEventListener('click', (e) => {
     const b = e.target.closest('.modeCard'); if (!b) return;
     initAudio(); sfx('swap');
+    if (modeLocked()) { toast('👑 El modo lo elige el líder del grupo'); return; }
     if (b.dataset.mode === 'ffa') { showModePick(); $('mapPick').classList.remove('hidden'); return; }
-    if (b.dataset.mode === 'pvp') { cfg.mode = 'pvp'; saveCfg(); showModePick(); openOnline(); return; }
-    cfg.mode = 'teams'; saveCfg(); showModePick();
+    if (b.dataset.mode === 'pvp') { showModePick(); $('pvpPick').classList.remove('hidden'); return; }
+    cfg.mode = 'teams'; saveCfg(); showModePick(); modeChanged();
   });
   $('mapPick').addEventListener('click', (e) => {
     const sq = e.target.closest('#squadPick button');
     if (sq) { sfx('swap'); cfg.squad = sq.dataset.squad; saveCfg(); showModePick(); return; }
     const b = e.target.closest('.mapCard');
-    if (b) { sfx('swap'); cfg.mode = 'ffa'; cfg.map = b.dataset.map; saveCfg(); showModePick(); $('mapPick').classList.add('hidden'); return; }
+    if (b) { sfx('swap'); cfg.mode = 'ffa'; cfg.map = b.dataset.map; saveCfg(); showModePick(); $('mapPick').classList.add('hidden'); modeChanged(); return; }
     if (e.target.id === 'mapBack' || e.target === $('mapPick')) $('mapPick').classList.add('hidden');
+  });
+  $('pvpPick').addEventListener('click', (e) => {
+    const b = e.target.closest('#pvpKinds button');
+    if (b) { sfx('swap'); cfg.mode = 'pvp'; cfg.pvp = b.dataset.pvp; saveCfg(); showModePick(); $('pvpPick').classList.add('hidden'); modeChanged(); return; }
+    if (e.target.id === 'pvpBack' || e.target === $('pvpPick')) $('pvpPick').classList.add('hidden');
   });
   showModePick();
   // ------------------------------------------------------------------
@@ -3267,7 +3418,7 @@
     if (bad) { accUI.msg.textContent = bad; sfx('swap'); accUI.name.focus(); return; }
     if (!account) account = { v: 1, id: newPlayerId(), guest: true, created: Date.now(), friends: [], stats: { games: 0, wins: 0, kills: 0 } };
     Object.assign(account, { name, av: accDraft.av, col: accDraft.col });
-    cfg.name = name; saveCfg(); saveAccount();
+    cfg.name = name; saveCfg(); saveAccount(); startPresence();
     net.name = name;
     closeAccount(); paintMe(); sfx('kill');
     if (accEditing) openProfile();
@@ -3317,22 +3468,6 @@
   if (account) { paintMe(); if (!cfg.name || cfg.name !== account.name) { cfg.name = account.name; saveCfg(); } }
   else openAccount(false);
 
-  // Link de una sala (…?sala=CODIGO): abre directo la ventana para entrar
-  {
-    const q = new URLSearchParams(location.search), sala = q.get('sala');
-    if (sala) {
-      cfg.mode = 'pvp'; showModePick();
-      const code = sala.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5);
-      if (account) setTimeout(() => openOnline(code), 0); else afterAccount = () => openOnline(code); // primero la cuenta
-      q.delete('sala');
-      try { history.replaceState(null, '', location.pathname + (q.toString() ? '?' + q : '')); } catch (e) { /* nada */ }
-    }
-  }
-  $('play').addEventListener('click', startMatch);
-  $('resume').addEventListener('click', () => { initAudio(); resume(); });
-  $('quit').addEventListener('click', toMenu);
-  $('again').addEventListener('click', () => { if (mode === 'pvp') pvpBackToRoom(); else startMatch(); });
-  $('toMenu').addEventListener('click', toMenu);
 
   // ------------------------------------------------------------------
   // Menú de configuración (tuerca) y botones que se pueden mover
@@ -3428,43 +3563,63 @@
   addEventListener('resize', () => { engine.resize(); checkRotate(); });
 
   // ------------------------------------------------------------------
-  // PvP online (1 vs 1 vs 1): salas con código y conexión directa entre los jugadores (WebRTC con PeerJS).
-  // El que crea la sala hace de árbitro: lleva la vida y las eliminaciones de todos.
-  // El que dispara avisa cuándo le pegó a alguien (así se siente al instante aunque haya un poco de demora).
+  // Online: amigos, grupo, buscar partida y partidas con otros jugadores en los 3 modos.
+  // Va todo por conexión directa entre los jugadores (WebRTC con PeerJS; su servidor gratis solo sirve
+  // para encontrarse). El que arma la partida (host) hace de árbitro: mueve a los bots y decide la vida,
+  // las eliminaciones, las cajas, las armas del piso y la tormenta. Los demás le mandan dónde están y
+  // a quién le pegaron, y él les va mandando cómo está todo.
   // ------------------------------------------------------------------
-  const PVP_WIN = 10, PVP_MAX = 3;
-  const PVP_COLORS = ['#3a86ff', '#ef233c', '#2fb344'];
-  const PVP_GUNS = [WEAPONS[0], WEAPONS[1]]; // rifle y escopeta
-  const NET_PREFIX = 'plasticarmy-v1-';
+  const NET_PREFIX = 'plasticarmy-v2-';
   const CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
-  const OFFLINE_TXT = '📡 No tienes internet. Para jugar online tienes que estar conectado.';
+  const OFFLINE_TXT = '📡 No tienes internet: juegas contra bots.';
+  const PARTY_MAX = 4, SEARCH_WAIT = 15, MM_SLOTS = 6, FRIENDS_MAX = 50;
+  const PVP_COLORS = ['#3a86ff', '#ef233c', '#2fb344'], PVP_LIGHT = ['#8ec5ff', '#ff8a95', '#8fe39b'];
+  // PvP por rondas (idea parecida al "lobo solitario", pero a nuestra manera): si te eliminan esperas a que
+  // termine la ronda; gana la ronda el último equipo en pie (o el que tenga más vida si se acaba el tiempo);
+  // en cada ronda cambian las armas de todos.
+  const PVP_WINS = 4, ROUND_TIME = 60, ROUND_BREAK = 4;
+  const LOADOUTS = [
+    { name: 'Rifle y escopeta', guns: ['rifle', 'shotgun'] },
+    { name: 'Solo escopetas', guns: ['shotgun'] },
+    { name: 'Dardos y pistolita', guns: ['dart', 'pistol'] },
+    { name: 'Pistolitas', guns: ['pistol'] }
+  ];
+  const RD = { n: 0, lo: 0, wins: [0, 0, 0], phase: 'fight', t: ROUND_TIME };
+  const PK_KINDS = ['rifle', 'shotgun', 'dart', 'nades'];
   const escName = (n) => String(n == null ? '' : n).replace(/[<>&"'`]/g, '');
   const cleanName = (n) => { const t = tidyName(escName(n)).slice(0, 14); return t && !nameProblem(t) ? t : 'Soldadito'; };
-  const avIdx = (a) => clamp(num(a) | 0, 0, AVATARS.length - 1);
-  const pidOk = (id) => (/^\d{10}$/.test(String(id)) ? String(id) : '');
   const num = (v, d = 0) => (Number.isFinite(+v) ? +v : d);
+  const avIdx = (a) => clamp(num(a) | 0, 0, AVATARS.length - 1);
+  const colIdx = (c) => clamp(num(c) | 0, 0, ACC_COLORS.length - 1);
+  const pidOk = (id) => (/^\d{10}$/.test(String(id)) ? String(id) : '');
   const r2 = (v) => Math.round(v * 100) / 100, r3 = (v) => Math.round(v * 1000) / 1000;
+  const v3a = (v) => [r2(v.x), r2(v.y), r2(v.z)];
+  const aV3 = (a) => new V3(clamp(num(a && a[0]), -400, 400), clamp(num(a && a[1]), -60, 200), clamp(num(a && a[2]), -400, 400));
+  const gunIdx = (def) => Math.max(0, ALL_GUNS.indexOf(def));
+  const gunAt = (i) => ALL_GUNS[clamp(num(i) | 0, 0, ALL_GUNS.length - 1)];
   const netNow = () => performance.now() / 1000;
-  const net = { on: false, host: false, peer: null, conns: new Map(), conn: null, slot: 0, code: '', name: '', players: [], inMatch: false, ended: false, sendT: 0, pingT: 0, lastRx: 0, busy: false };
-  const pvpSol = new Map(); // casillero (0 = el que creó la sala, 1, 2) -> soldadito; el tuyo es P
-  let pvpLastHp = 100;
-  const onUI = { box: $('online'), start: $('onStart'), room: $('onRoom'), msg: $('onMsg') };
+  const fmtTime = (s) => { s = Math.max(0, Math.floor(s)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+  const avHtml = (a, c) => `<span class="av" style="background:${ACC_COLORS[colIdx(c)]}">${AVATARS[avIdx(a)]}</span>`;
+  const net = { on: false, host: false, peer: null, code: '', slot: 0, conns: new Map(), conn: null, players: [], stranger: false, nextSlot: 1, sendT: 0, pingT: 0, worldT: 0, lastRx: 0, oldMM: [] };
+  let SR = null; // búsqueda de partida en marcha
+  let netLastHp = 100, searchIv = 0;
 
-  function pvpSpawn() {
-    const S = CUBOS_S - 3;
-    let best = null, bestD = -1;
-    for (let i = 0; i < 50; i++) {
-      const x = rand(-S, S), z = rand(-S, S);
-      if (!freeSpot(x, z)) continue;
-      let d = 99;
-      for (const s of pvpSol.values()) if (s !== P && s.alive) d = Math.min(d, Math.hypot(s.pos.x - x, s.pos.z - z));
-      if (d > bestD) { bestD = d; best = new V3(x, 0.05, z); }
-      if (d > 26) break;
+  // --- Avisitos arriba de la pantalla (con botones opcionales) ---
+  function toast(html, buttons, ms = 6000) {
+    const box = $('toasts'), d = document.createElement('div');
+    d.className = 'toast'; d.innerHTML = '<span>' + html + '</span>';
+    for (const [label, fn, cls] of buttons || []) {
+      const b = document.createElement('button'); b.textContent = label; if (cls) b.className = cls;
+      b.addEventListener('click', () => { d.remove(); initAudio(); sfx('swap'); if (fn) fn(); });
+      d.appendChild(b);
     }
-    return best || new V3(0, 5.5, 0);
+    box.appendChild(d);
+    while (box.children.length > 4) box.firstChild.remove();
+    setTimeout(() => d.remove(), ms);
+    return d;
   }
 
-  // --- La librería de conexión se baja solo cuando alguien entra al modo online ---
+  // --- La librería de conexión se baja recién cuando hace falta ---
   let peerLib = null;
   function loadPeer() {
     if (window.Peer) return Promise.resolve();
@@ -3476,247 +3631,743 @@
   }
   function peerOpts() {
     const o = { debug: 0 };
-    const q = new URLSearchParams(location.search).get('peerserver'); // solo para pruebas con un servidor de salas propio
+    const q = new URLSearchParams(location.search).get('peerserver'); // solo para pruebas con un servidor propio
     if (q) { const [host, port] = q.split(':'); Object.assign(o, { host, port: +port || 9000, path: '/', secure: false }); }
     return o;
   }
-  function netErrText(err) {
-    const t = err && err.type;
-    if (t === 'peer-unavailable') return 'No existe una sala con ese código (o ya se cerró). Revisa el código.';
-    if (t === 'browser-incompatible') return 'Este navegador no puede jugar online. Prueba con Chrome o Safari actualizados.';
-    if (navigator.onLine === false || ['network', 'server-error', 'socket-error', 'socket-closed'].includes(t)) return '📡 No se pudo conectar. Para jugar online tienes que tener internet.';
-    return 'No se pudo conectar (' + (t || 'error') + '). Prueba otra vez.';
-  }
+  const hasNet = () => navigator.onLine !== false;
+  const myInfo = () => ({ n: account ? account.name : 'Soldadito', a: account ? account.av : 0, c: account ? account.col : 0, id: account ? account.id : '', cls: chosenClass });
   function hostBroadcast(msg, except) {
     for (const [slot, c] of net.conns) if (slot !== except && c.open) { try { c.send(msg); } catch (e) { /* se fue */ } }
   }
   function netSendHost(msg) { if (net.conn && net.conn.open) { try { net.conn.send(msg); } catch (e) { /* se cortó */ } } }
-  const killsArr = () => [...pvpSol.values()].map((s) => [s.slot, s.kills]);
-  function applyKills(ks) { if (Array.isArray(ks)) for (const e of ks) { const s = Array.isArray(e) && pvpSol.get(e[0]); if (s) s.kills = num(e[1]); } }
+  function netTo(s, msg) { const c = s && s.remote && net.conns.get(s.hs); if (c && c.open) { try { c.send(msg); } catch (e) { /* se fue */ } } }
 
-  // --- Ventana de la sala ---
-  function onMsg(t, bad) { onUI.msg.textContent = t || ''; onUI.msg.classList.toggle('bad', !!bad); }
+  // ------------------------------------------------------------------
+  // Presencia: mientras el juego está abierto quedas "conectado" con tu ID, así tus amigos te encuentran
+  // ------------------------------------------------------------------
+  const FR = { peer: null, ready: false, reqs: [], status: new Map(), retry: 0, pollIv: 0, polling: false };
+  function startPresence() {
+    if (!account || FR.peer || !hasNet()) return;
+    if (!Array.isArray(account.sent)) account.sent = [];
+    loadPeer().then(() => {
+      if (FR.peer) return;
+      const p = new Peer(NET_PREFIX + 'u' + account.id, peerOpts());
+      FR.peer = p;
+      p.on('open', () => { if (FR.peer !== p) return; FR.ready = true; FR.retry = 0; pollFriends(); });
+      p.on('connection', (c) => presenceAccept(c));
+      p.on('error', (err) => {
+        if (FR.peer !== p) return;
+        const t = err && err.type;
+        if (['unavailable-id', 'network', 'server-error', 'socket-error', 'socket-closed', 'invalid-id', 'ssl-unavailable', 'browser-incompatible'].includes(t)) {
+          FR.ready = false; FR.peer = null; try { p.destroy(); } catch (e) { /* nada */ }
+          if (t !== 'browser-incompatible') setTimeout(startPresence, Math.min(60000, 5000 * ++FR.retry));
+        }
+      });
+      p.on('disconnected', () => { if (FR.peer === p && !p.destroyed) setTimeout(() => { try { if (FR.peer === p && !p.destroyed) p.reconnect(); } catch (e) { /* nada */ } }, 3000); });
+    }).catch(() => setTimeout(startPresence, 15000));
+  }
+  const myStatus = () => (state !== 'menu' ? 'play' : SR ? 'search' : 'menu');
+  const joinCode = () => (net.on && !net.stranger && state === 'menu' ? net.code : '');
+  const isFriend = (id) => !!account && account.friends.some((f) => f.id === id);
+  const friendOf = (id) => (account ? account.friends.find((f) => f.id === id) : null);
+  function presenceAccept(c) {
+    setTimeout(() => { try { c.close(); } catch (e) { /* nada */ } }, 15000);
+    c.on('data', (d) => {
+      if (!d || typeof d !== 'object' || !account) return;
+      const id = pidOk(d.id);
+      const reply = (m) => { try { c.send(m); } catch (e) { /* nada */ } };
+      if (d.t === 'who') reply({ t: 'me', id: account.id, n: account.name, a: account.av, c: account.col, st: myStatus(), code: joinCode(), fr: id && isFriend(id) ? 1 : 0 });
+      else if (d.t === 'freq') { if (id && id !== account.id) gotFriendRequest(id, d); reply({ t: 'ok' }); }
+      else if (d.t === 'facc') { if (id && account.sent.includes(id)) { addFriend(id, d); toast('🎉 <b>' + escName(cleanName(d.n)) + '</b> aceptó: ¡ahora son amigos!'); sfx('win'); } reply({ t: 'ok' }); }
+      else if (d.t === 'inv') { if (id && isFriend(id)) gotInvite(id, d); reply({ t: 'ok', busy: state !== 'menu' ? 1 : 0 }); }
+    });
+  }
+  // Le pregunta algo a otro jugador por su ID (si no está conectado, devuelve null)
+  function presenceAsk(id, msg, timeout = 6000) {
+    return new Promise((done) => {
+      const p = FR.peer;
+      if (!FR.ready || !p || !account) { done(null); return; }
+      const pid = NET_PREFIX + 'u' + id;
+      let fin = false, c = null;
+      const end = (r) => {
+        if (fin) return; fin = true; clearTimeout(to); p.off('error', onErr);
+        setTimeout(() => { try { if (c) c.close(); } catch (e) { /* nada */ } }, 300);
+        done(r);
+      };
+      const to = setTimeout(() => end(null), timeout);
+      const onErr = (err) => { if (err && err.type === 'peer-unavailable' && String(err.message || '').includes(pid)) end(null); };
+      p.on('error', onErr);
+      try { c = p.connect(pid, { reliable: true, serialization: 'json' }); } catch (e) { end(null); return; }
+      c.on('open', () => c.send({ ...msg, id: account.id, n: account.name, a: account.av, c: account.col }));
+      c.on('data', (d) => end(d && typeof d === 'object' ? d : null));
+      c.on('error', () => end(null));
+    });
+  }
+  // Para conectarse al grupo de otro se usa tu misma conexión de presencia (o una nueva si no hay)
+  function clientPeer() {
+    if (FR.peer && FR.ready && !FR.peer.disconnected) return Promise.resolve(FR.peer);
+    return loadPeer().then(() => new Promise((ok, fail) => {
+      const p = new Peer(peerOpts());
+      const to = setTimeout(() => { try { p.destroy(); } catch (e) { /* nada */ } fail(new Error('timeout')); }, 10000);
+      p.on('open', () => { clearTimeout(to); ok(p); });
+      p.on('error', (err) => { if (!p.open) { clearTimeout(to); try { p.destroy(); } catch (e) { /* nada */ } fail(err); } });
+    }));
+  }
+
+  // ------------------------------------------------------------------
+  // Ventana de amigos (botón de la personita con +)
+  // ------------------------------------------------------------------
+  const STATUS_TXT = { menu: '🟢 En el menú', search: '🔎 Buscando partida', play: '🎮 Jugando' };
+  function openFriends() {
+    if (!account) return;
+    initAudio(); sfx('swap');
+    $('frMyId').textContent = account.id; $('frCopy').textContent = '📋 Copiar';
+    $('frMsg').textContent = ''; $('frResult').innerHTML = '';
+    $('friends').classList.remove('hidden'); document.body.classList.add('account-open');
+    if (!FR.ready) { startPresence(); $('frMsg').textContent = hasNet() ? 'Conectando…' : '📡 Sin internet no se pueden buscar amigos.'; }
+    renderFriends(); pollFriends();
+    clearInterval(FR.pollIv); FR.pollIv = setInterval(pollFriends, 10000);
+  }
+  function closeFriends() { $('friends').classList.add('hidden'); document.body.classList.remove('account-open'); clearInterval(FR.pollIv); }
+  async function pollFriends() {
+    if (!FR.ready || !account || FR.polling) { renderFriends(); return; }
+    FR.polling = true;
+    const ids = [...new Set([...account.friends.map((f) => f.id), ...account.sent])];
+    await Promise.all(ids.map(async (id) => {
+      const r = await presenceAsk(id, { t: 'who' });
+      const ok = r && r.t === 'me' && pidOk(r.id) === id;
+      FR.status.set(id, ok ? { st: STATUS_TXT[r.st] ? r.st : 'menu', code: String(r.code || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5) } : null);
+      if (!ok) return;
+      const f = friendOf(id);
+      if (f) { f.n = cleanName(r.n); f.a = avIdx(r.a); f.c = colIdx(r.c); } else if (account.sent.includes(id) && r.fr) addFriend(id, r); // aceptó mientras no estabas
+    }));
+    FR.polling = false;
+    saveAccount(); renderFriends();
+  }
+  function renderFriends() {
+    if (!account) return;
+    paintFriendsBadge();
+    if ($('friends').classList.contains('hidden')) return;
+    $('frReqs').innerHTML = FR.reqs.map((q) => `<li>${avHtml(q.a, q.c)}<span class="fn"><b>${escName(q.n)}</b><small>Quiere ser tu amigo</small></span><button class="onBtn mini ok" data-acc="${q.id}">Aceptar</button><button class="onBtn mini gray" data-rej="${q.id}">No</button></li>`).join('');
+    $('frReqsBox').classList.toggle('hidden', !FR.reqs.length);
+    const list = account.friends.slice().sort((a, b) => (FR.status.get(a.id) ? 0 : 1) - (FR.status.get(b.id) ? 0 : 1) || a.n.localeCompare(b.n));
+    $('frCount').textContent = account.friends.length;
+    $('frList').innerHTML = list.length ? list.map((f) => {
+      const st = FR.status.get(f.id), inMine = net.on && net.players.some((p) => p.id === f.id);
+      let btns = '';
+      if (inMine) btns = '<span class="tagIn">En tu grupo</span>';
+      else if (st && st.code && st.code !== net.code) btns = `<button class="onBtn mini ok" data-join="${st.code}">Unirme</button>`;
+      if (!inMine && st && st.st !== 'play' && state === 'menu' && !net.stranger) btns += `<button class="onBtn mini" data-inv="${f.id}">Invitar</button>`;
+      btns += `<button class="onBtn mini gray" data-del="${f.id}" title="Borrar amigo">✕</button>`;
+      return `<li class="${st ? 'on' : 'off'}">${avHtml(f.a, f.c)}<span class="fn"><b>${escName(f.n)}</b><small>${st ? STATUS_TXT[st.st] : '⚫ Desconectado'}</small></span>${btns}</li>`;
+    }).join('') : '<li class="empty">Todavía no tienes amigos agregados. ¡Busca a alguien con su ID!</li>';
+    const pend = account.sent.filter((id) => !isFriend(id));
+    $('frSent').textContent = pend.length ? 'Solicitudes enviadas esperando respuesta: ' + pend.length : '';
+  }
+  function paintFriendsBadge() {
+    const n = FR.reqs.length, b = $('frBadge');
+    b.textContent = n; b.classList.toggle('hidden', !n);
+  }
+  async function friendSearch() {
+    const id = $('frInput').value.replace(/\D/g, ''), msg = $('frMsg');
+    $('frResult').innerHTML = '';
+    if (id.length !== 10) { msg.textContent = 'El ID de tu amigo tiene 10 números.'; return; }
+    if (id === account.id) { msg.textContent = '¡Ese es tu propio ID! 😄 Pásaselo a tus amigos.'; return; }
+    if (!FR.ready) { startPresence(); msg.textContent = hasNet() ? 'Conectando… prueba de nuevo en unos segundos.' : '📡 Sin internet no se pueden buscar amigos.'; return; }
+    msg.textContent = '🔎 Buscando…';
+    const r = await presenceAsk(id, { t: 'who' });
+    if (!r || r.t !== 'me' || pidOk(r.id) !== id) { msg.textContent = 'No encontramos a nadie conectado con ese ID. Revisa los números: tu amigo tiene que tener el juego abierto.'; return; }
+    msg.textContent = '';
+    const n = cleanName(r.n), a = avIdx(r.a), c = colIdx(r.c);
+    const btn = isFriend(id) ? '<span class="tagIn">Ya es tu amigo</span>' : account.sent.includes(id) ? '<span class="tagIn">Solicitud enviada</span>' : `<button class="onBtn ok" data-add="${id}">➕ Agregar</button>`;
+    $('frResult').innerHTML = `<div class="frCard">${avHtml(a, c)}<span class="fn"><b>${escName(n)}</b><small>ID ${id}</small></span>${btn}</div>`;
+    $('frResult').dataset.info = JSON.stringify({ n, a, c });
+  }
+  async function sendFriendRequest(id) {
+    const msg = $('frMsg');
+    msg.textContent = 'Enviando solicitud…';
+    const r = await presenceAsk(id, { t: 'freq' });
+    if (!r) { msg.textContent = 'No se pudo enviar. Prueba otra vez.'; return; }
+    if (!account.sent.includes(id)) account.sent.push(id);
+    saveAccount();
+    msg.textContent = '✔ ¡Solicitud enviada! Cuando la acepte, aparece en tu lista.';
+    $('frResult').querySelectorAll('[data-add]').forEach((b) => { b.outerHTML = '<span class="tagIn">Solicitud enviada</span>'; });
+    renderFriends();
+  }
+  function addFriend(id, d) {
+    const f = friendOf(id), info = { id, n: cleanName(d.n), a: avIdx(d.a), c: colIdx(d.c) };
+    if (f) Object.assign(f, info); else if (account.friends.length < FRIENDS_MAX) account.friends.push(info);
+    account.sent = account.sent.filter((x) => x !== id);
+    FR.reqs = FR.reqs.filter((q) => q.id !== id);
+    saveAccount(); renderFriends();
+  }
+  function gotFriendRequest(id, d) {
+    if (isFriend(id)) { presenceAsk(id, { t: 'facc' }); return; }
+    if (account.sent.includes(id)) { // los dos se mandaron solicitud: listo, son amigos
+      addFriend(id, d); presenceAsk(id, { t: 'facc' });
+      toast('🎉 ¡Ahora <b>' + escName(cleanName(d.n)) + '</b> es tu amigo!'); return;
+    }
+    if (FR.reqs.some((q) => q.id === id) || FR.reqs.length > 20) return;
+    const q = { id, n: cleanName(d.n), a: avIdx(d.a), c: colIdx(d.c) };
+    FR.reqs.push(q);
+    sfx('swap');
+    toast(avHtml(q.a, q.c) + ' <b>' + escName(q.n) + '</b> quiere ser tu amigo', [['Aceptar', () => acceptReq(id), 'ok'], ['No', () => rejectReq(id)]], 20000);
+    renderFriends();
+  }
+  function acceptReq(id) {
+    const q = FR.reqs.find((x) => x.id === id); if (!q) return;
+    addFriend(id, q); presenceAsk(id, { t: 'facc' });
+    toast('🎉 ¡Ahora <b>' + escName(q.n) + '</b> es tu amigo!');
+  }
+  function rejectReq(id) { FR.reqs = FR.reqs.filter((q) => q.id !== id); renderFriends(); }
+  function removeFriend(id) {
+    account.friends = account.friends.filter((f) => f.id !== id);
+    FR.status.delete(id); saveAccount(); renderFriends();
+  }
+  async function inviteFriend(id) {
+    if (state !== 'menu' || net.stranger) return;
+    const f = friendOf(id); if (!f) return;
+    if (!net.on) {
+      $('frMsg').textContent = 'Armando tu grupo…';
+      if (!(await ensureRoom())) { $('frMsg').textContent = 'No se pudo armar el grupo. Revisa tu internet.'; return; }
+    }
+    const r = await presenceAsk(id, { t: 'inv', code: net.code });
+    $('frMsg').textContent = r ? (r.busy ? '📨 Le llegó la invitación (ahora está jugando).' : '📨 ¡Invitación enviada a ' + escName(f.n) + '!') : 'No se pudo invitar: tu amigo no está conectado.';
+  }
+  function gotInvite(id, d) {
+    const code = String(d.code || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5);
+    if (code.length !== 5 || (net.on && net.code === code)) return;
+    const f = friendOf(id); sfx('swap');
+    toast(avHtml(f.a, f.c) + ' <b>' + escName(f.n) + '</b> te invita a su grupo', [['Unirme', () => joinParty(code), 'ok'], ['Ahora no']], 25000);
+  }
+  async function copyInviteLink() {
+    if (state !== 'menu' || net.stranger) return;
+    if (!net.on) {
+      $('frMsg').textContent = 'Armando tu grupo…';
+      if (!(await ensureRoom())) { $('frMsg').textContent = 'No se pudo armar el grupo. Revisa tu internet.'; return; }
+    }
+    const link = roomLink();
+    let ok = false;
+    try { await navigator.clipboard.writeText(link); ok = true; } catch (e) { /* sin portapapeles */ }
+    if (navigator.share && touchMode) { navigator.share({ title: 'Plastic Army', text: '¡Juguemos juntos a Plastic Army!', url: link }).catch(() => {}); ok = true; }
+    const t = ok ? '🔗 ¡Link copiado! Pásaselo a tu amigo para que entre a tu grupo.' : 'Link para tu grupo: ' + link;
+    if (!$('friends').classList.contains('hidden')) $('frMsg').textContent = t; else toast(escName(t));
+  }
   function roomLink() {
     const q = new URLSearchParams(location.search); q.delete('sala'); q.set('sala', net.code);
     return location.origin + location.pathname + '?' + q.toString();
   }
-  function openOnline(code) {
-    initAudio();
-    onUI.box.classList.remove('hidden');
-    if (!account) { afterAccount = () => openOnline(code); openAccount(false); return; }
-    net.name = account.name;
-    $('onAv').textContent = AVATARS[account.av]; $('onAv').style.background = ACC_COLORS[account.col]; $('onMeName').textContent = account.name;
-    if (code) $('onCode').value = code;
-    showOnlineView();
-    if (!net.on) onMsg(navigator.onLine === false ? OFFLINE_TXT : '', navigator.onLine === false);
-  }
-  function closeOnline() { onUI.box.classList.add('hidden'); }
-  function showOnlineView() {
-    onUI.start.classList.toggle('hidden', net.on);
-    onUI.room.classList.toggle('hidden', !net.on);
-    if (net.on) renderRoom();
-  }
-  function renderRoom() {
-    if (!net.on) return;
-    $('onCodeBig').textContent = net.code;
-    $('onLink').value = roomLink();
-    $('onPlayers').innerHTML = [0, 1, 2].map((slot) => {
-      const p = net.players.find((q) => q.s === slot);
-      return p ? `<li style="border-color:${PVP_COLORS[slot]}"><i style="background:${PVP_COLORS[slot]}"></i><span class="av">${AVATARS[avIdx(p.a)]}</span>${escName(p.n)}${slot === net.slot ? ' (tú)' : ''}${slot === 0 ? ' 👑' : ''}</li>`
-        : '<li class="empty"><i></i>Esperando jugador…</li>';
-    }).join('');
-    const n = net.players.length;
-    $('onGo').classList.toggle('hidden', !net.host);
-    $('onGo').disabled = n < 2;
-    $('onWait').textContent = net.host
-      ? (n < 2 ? 'Pásales el código o el link a tus amigos. Pueden entrar 2 más.' : n < 3 ? 'Ya pueden jugar 1 contra 1, o esperar a uno más para el 1v1v1.' : '¡Sala llena! Aprieta EMPEZAR.')
-      : (net.inMatch ? 'Entrando a la partida…' : 'Esperando que el creador de la sala apriete EMPEZAR…');
-  }
-  const needNet = () => { if (navigator.onLine === false) { onMsg(OFFLINE_TXT, true); return false; } return true; };
-  const takeName = () => { net.name = account ? account.name : cleanName(cfg.name); }; // el nombre sale de tu cuenta
 
-  async function netCreate() {
-    if (net.busy || net.on || !needNet()) return;
-    takeName(); net.busy = true; onMsg('Creando la sala…');
-    try { await loadPeer(); } catch (e) { net.busy = false; onMsg('No se pudo cargar el modo online. Revisa tu internet.', true); return; }
-    const tryCode = (left) => {
-      const code = Array.from({ length: 5 }, () => CODE_CHARS[(Math.random() * CODE_CHARS.length) | 0]).join('');
-      const peer = new Peer(NET_PREFIX + code, peerOpts());
-      const to = setTimeout(() => { if (!net.on && net.busy) { peer.destroy(); net.busy = false; onMsg('No se pudo conectar al servidor de salas. Revisa tu internet y prueba otra vez.', true); } }, 12000);
-      peer.on('open', () => {
-        clearTimeout(to);
-        if (!net.busy) { peer.destroy(); return; } // ya se había rendido
-        Object.assign(net, { on: true, host: true, peer, conn: null, code, slot: 0, players: [{ s: 0, n: net.name, a: account ? account.av : 0, id: account ? account.id : '' }], inMatch: false, ended: false, busy: false, lastRx: netNow() });
-        net.conns.clear();
-        onMsg(''); showOnlineView();
-      });
-      peer.on('connection', (c) => { if (net.peer === peer) hostAccept(c); else c.close(); });
-      peer.on('error', (err) => {
-        clearTimeout(to);
-        if (net.peer === peer) return; // con la sala abierta, los errores sueltos no la cierran
-        peer.destroy();
-        if (err.type === 'unavailable-id' && left > 0 && net.busy) { tryCode(left - 1); return; }
-        if (net.busy) { net.busy = false; onMsg(netErrText(err), true); }
-      });
-      // si se pierde el contacto con el servidor de salas, se reintenta (los que ya están adentro siguen jugando)
-      peer.on('disconnected', () => { if (net.peer === peer && !peer.destroyed) setTimeout(() => { try { if (net.peer === peer && !peer.destroyed) peer.reconnect(); } catch (e) { /* nada */ } }, 2000); });
-    };
-    tryCode(3);
+  // ------------------------------------------------------------------
+  // Grupo (sala): el líder (host) recibe a sus amigos y, cuando busca partida, a otros jugadores
+  // ------------------------------------------------------------------
+  let roomPromise = null;
+  function ensureRoom() {
+    if (net.on) return Promise.resolve(net.host);
+    if (!hasNet()) return Promise.resolve(false);
+    if (roomPromise) return roomPromise;
+    roomPromise = loadPeer().then(() => new Promise((ok) => {
+      let left = 3;
+      const tryCode = () => {
+        const code = Array.from({ length: 5 }, () => CODE_CHARS[(Math.random() * CODE_CHARS.length) | 0]).join('');
+        const peer = new Peer(NET_PREFIX + code, peerOpts());
+        const to = setTimeout(() => { try { peer.destroy(); } catch (e) { /* nada */ } ok(false); }, 10000);
+        peer.on('open', () => {
+          clearTimeout(to);
+          if (net.on) { peer.destroy(); ok(net.host); return; }
+          Object.assign(net, { on: true, host: true, peer, code, slot: 0, conn: null, stranger: false, nextSlot: 1, players: [{ s: 0, ...myInfo(), party: true }], lastRx: netNow() });
+          net.conns.clear(); refreshLobby(); ok(true);
+        });
+        peer.on('connection', (c) => { if (net.peer === peer) hostAccept(c); else c.close(); });
+        peer.on('error', (err) => {
+          if (net.peer === peer) return; // con el grupo armado, los errores sueltos no lo cierran
+          clearTimeout(to); try { peer.destroy(); } catch (e) { /* nada */ }
+          if (err.type === 'unavailable-id' && left-- > 0) tryCode(); else ok(false);
+        });
+        peer.on('disconnected', () => { if (net.peer === peer && !peer.destroyed) setTimeout(() => { try { if (net.peer === peer && !peer.destroyed) peer.reconnect(); } catch (e) { /* nada */ } }, 2000); });
+      };
+      tryCode();
+    })).catch(() => false).finally(() => { roomPromise = null; });
+    return roomPromise;
   }
-
-  async function netJoin(raw) {
-    const code = String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-    if (code.length !== 5) { onMsg('Escribe el código de 5 letras de la sala.', true); return; }
-    if (net.busy || net.on || !needNet()) return;
-    takeName(); net.busy = true; onMsg('Entrando a la sala ' + code + '…');
-    try { await loadPeer(); } catch (e) { net.busy = false; onMsg('No se pudo cargar el modo online. Revisa tu internet.', true); return; }
-    const peer = new Peer(peerOpts());
-    let done = false;
-    const fail = (t) => { if (done) return; done = true; clearTimeout(to); try { peer.destroy(); } catch (e) { /* nada */ } net.busy = false; onMsg(t, true); };
-    const to = setTimeout(() => fail('No se pudo entrar a la sala. Revisa el código y tu internet.'), 15000);
-    peer.on('error', (err) => { if (net.peer !== peer) fail(netErrText(err)); });
-    peer.on('open', () => {
-      const c = peer.connect(NET_PREFIX + code, { reliable: true, serialization: 'json' });
-      c.on('open', () => c.send({ t: 'hello', n: net.name, a: account ? account.av : 0, id: account ? account.id : '', v: 1 }));
-      c.on('data', (d) => {
-        if (net.conn !== c) {
-          if (d && d.t === 'full') { fail('La sala está llena (ya hay 3 jugadores).'); return; }
-          if (!d || d.t !== 'welcome' || done) return;
-          done = true; clearTimeout(to);
-          Object.assign(net, { on: true, host: false, peer, conn: c, code, slot: clamp(num(d.s, 1) | 0, 1, PVP_MAX - 1), players: [], inMatch: false, ended: false, busy: false });
-          net.conns.clear(); onMsg('');
-        }
-        net.lastRx = netNow();
-        clientMsg(d);
-      });
-      c.on('close', () => { if (net.conn === c) netLeave('Se cerró la sala (el creador se fue o se cortó la conexión).'); else fail('No se pudo entrar a la sala.'); });
-      c.on('error', () => { if (net.conn !== c) fail('No se pudo entrar a la sala.'); });
+  // Conectarse a un grupo (con su código) o a una partida encontrada buscando (mm = qué partida busca)
+  function connectTo(peerId, hello, timeout) {
+    return new Promise((done) => {
+      clientPeer().then((peer) => {
+        let fin = false, c = null;
+        const end = (r) => {
+          if (fin) return; fin = true; clearTimeout(to); peer.off('error', onErr);
+          if (r !== 'ok') { try { if (c) c.close(); } catch (e) { /* nada */ } if (peer !== FR.peer && !net.on) setTimeout(() => { try { peer.destroy(); } catch (e) { /* nada */ } }, 300); }
+          done(r);
+        };
+        const to = setTimeout(() => end('timeout'), timeout);
+        const onErr = (err) => { if (err && err.type === 'peer-unavailable' && String(err.message || '').includes(peerId)) end('nf'); };
+        peer.on('error', onErr);
+        try { c = peer.connect(peerId, { reliable: true, serialization: 'json' }); } catch (e) { end('net'); return; }
+        c.on('open', () => c.send({ t: 'hello', v: 2, ...myInfo(), ...hello }));
+        c.on('data', (d) => {
+          if (!fin) {
+            if (!d || typeof d !== 'object') return;
+            if (d.t === 'no') { end(String(d.r || 'full')); return; }
+            if (d.t !== 'wl') return;
+            if (net.on) { end('already'); return; } // ya entraste a otra (se probaban varias a la vez)
+            end('ok');
+            Object.assign(net, { on: true, host: false, peer, conn: c, code: String(d.code || '').slice(0, 5), slot: num(d.s) | 0, stranger: !!hello.mm, players: [], lastRx: netNow() });
+            net.conns.clear();
+            if (hello.mm && SR) SR.host = false; // ahora manda el temporizador del otro
+            c.on('close', () => { if (net.conn === c) onLostHost('El grupo se cerró.'); });
+            clientMsg(d);
+            return;
+          }
+          if (net.conn === c) { net.lastRx = netNow(); clientMsg(d); }
+        });
+        c.on('close', () => end('closed'));
+        c.on('error', () => end('closed'));
+      }).catch(() => done('net'));
     });
   }
-
-  function netLeave(reason, fromMenu) {
-    const wasPvp = mode === 'pvp' && state !== 'menu';
-    if (net.host) hostBroadcast({ t: 'bye' });
-    const peer = net.peer;
-    Object.assign(net, { on: false, host: false, peer: null, conn: null, players: [], inMatch: false, ended: false, busy: false, code: '' });
+  const JOIN_ERR = { nf: 'Ese grupo ya no existe.', full: 'El grupo está lleno.', busy: 'Están jugando una partida. Prueba cuando termine.', dup: 'Ya estás en ese grupo.', version: 'Tu amigo tiene otra versión del juego. Recarguen la página.' };
+  async function joinParty(raw) {
+    const code = String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5);
+    if (code.length !== 5 || (net.on && net.code === code)) return;
+    if (state !== 'menu') { toast('Termina la partida para unirte al grupo.'); return; }
+    if (!hasNet()) { toast('📡 Sin internet no puedes unirte a un grupo.'); return; }
+    if (SR) stopSearch(true);
+    if (net.on) leaveRoom();
+    toast('👥 Entrando al grupo…', null, 3000);
+    const r = await connectTo(NET_PREFIX + code, {}, 12000);
+    if (r !== 'ok') toast(JOIN_ERR[r] || 'No se pudo entrar al grupo. Revisa tu internet.');
+  }
+  function resetNet() {
+    const peer = net.peer, conn = net.conn, conns = [...net.conns.values()], old = net.oldMM.splice(0);
+    setTimeout(() => {
+      for (const p of old) { try { p.destroy(); } catch (e) { /* nada */ } }
+      try { if (conn) conn.close(); } catch (e) { /* nada */ }
+      for (const c of conns) { try { c.close(); } catch (e) { /* nada */ } }
+      if (peer && peer !== FR.peer) { try { peer.destroy(); } catch (e) { /* nada */ } }
+    }, 300);
+    for (const c of conns) c.slot = null;
+    Object.assign(net, { on: false, host: false, peer: null, conn: null, code: '', slot: 0, players: [], stranger: false });
     net.conns.clear();
-    if (peer) setTimeout(() => { try { peer.destroy(); } catch (e) { /* nada */ } }, 300);
-    if (wasPvp && !fromMenu) toMenu();
-    if (reason) { openOnline(); onMsg(reason, true); } else if (!onUI.box.classList.contains('hidden')) showOnlineView();
+  }
+  function leaveRoom() {
+    if (!net.on) return;
+    if (SR) stopSearch(true);
+    if (net.host) hostBroadcast({ t: 'bye', r: 'closed' }); else netSendHost({ t: 'leave' });
+    resetNet(); refreshLobby();
+  }
+  function kickStrangers(r) {
+    if (!net.host) return;
+    for (const p of net.players.filter((q) => !q.party)) {
+      const c = net.conns.get(p.s);
+      if (!c) continue;
+      try { c.send({ t: 'bye', r: r || 'done' }); } catch (e) { /* nada */ }
+      c.slot = null; net.conns.delete(p.s);
+      setTimeout(() => { try { c.close(); } catch (e) { /* nada */ } }, 300);
+    }
+    net.players = net.players.filter((q) => q.party);
+    hostBroadcast({ t: 'pl', pl: net.players });
+  }
+  // Se cortó (o cerró) la conexión con el líder
+  function onLostHost(reason) {
+    const wasStranger = net.stranger, searching = !!SR && !SR.host;
+    resetNet();
+    if (NM && !NM.host) {
+      if (!NM.ended && state !== 'menu') { NM.ended = true; toMenu(); toast('Se cortó la conexión con la partida.'); return; }
+      if (state === 'over') overButtons();
+    }
+    if (searching) {
+      stopSearch();
+      if (wasStranger && state === 'menu') { setTimeout(() => startSearch(true), 300); return; } // sigue buscando solo
+    }
+    if (reason && reason !== 'done' && reason !== 'cancel') toast(escName(reason));
+    refreshLobby();
   }
 
-  // --- El creador de la sala (árbitro) ---
+  // --- El líder recibe a los que se conectan ---
   function hostAccept(c) {
     c.lastRx = netNow();
     c.on('data', (d) => { c.lastRx = netNow(); hostMsg(c, d); });
     c.on('close', () => hostDrop(c));
     c.on('error', () => hostDrop(c));
+    setTimeout(() => { if (c.slot == null && !c.done) { try { c.close(); } catch (e) { /* nada */ } } }, 15000);
   }
-  function freeSlot() { for (let s = 1; s < PVP_MAX; s++) if (!net.players.some((p) => p.s === s)) return s; return -1; }
+  const cleanPlayers = (pl) => (Array.isArray(pl) ? pl.slice(0, 12) : []).filter((p) => p && Number.isInteger(p.s)).map((p) => ({ s: p.s, n: cleanName(p.n), a: avIdx(p.a), c: colIdx(p.c), id: pidOk(p.id), party: !!p.party, cls: CLASSES[p.cls] ? p.cls : 'fusilero' }));
   function hostMsg(c, d) {
-    if (!d || typeof d !== 'object' || !net.on) return;
+    if (!d || typeof d !== 'object' || !net.on || !net.host) return;
     if (d.t === 'hello') {
-      if (c.slot != null) return;
-      const slot = freeSlot();
-      if (slot < 0) { try { c.send({ t: 'full' }); } catch (e) { /* nada */ } setTimeout(() => c.close(), 500); return; }
+      if (c.slot != null || c.done) return;
+      const no = (r) => { c.done = true; try { c.send({ t: 'no', r }); } catch (e) { /* nada */ } setTimeout(() => { try { c.close(); } catch (e) { /* nada */ } }, 400); };
+      if (d.v !== 2) return no('version');
+      const mm = typeof d.mm === 'string' ? d.mm : '', id = pidOk(d.id);
+      if (mm) { if (!SR || !SR.host || SR.key !== mm || net.players.length >= SR.cap) return no('full'); }
+      else {
+        if (state !== 'menu') return no('busy');
+        if (net.players.filter((p) => p.party).length >= PARTY_MAX || (SR && net.players.length >= SR.cap)) return no('full');
+      }
+      if (id && net.players.some((p) => p.id === id)) return no('dup');
+      const slot = net.nextSlot++;
       c.slot = slot; net.conns.set(slot, c);
-      net.players.push({ s: slot, n: cleanName(d.n), a: avIdx(d.a), id: pidOk(d.id) });
-      applyRoster(net.players);
-      c.send({ t: 'welcome', s: slot, pl: net.players, im: net.inMatch ? 1 : 0, ks: killsArr() });
-      hostBroadcast({ t: 'roster', pl: net.players }, slot);
+      const p = cleanPlayers([{ ...d, s: slot, party: !mm }])[0];
+      net.players.push(p);
+      c.send({ t: 'wl', s: slot, code: net.code, pl: net.players, pm: modeInfo(), sr: SR ? srMsg() : null });
+      hostBroadcast({ t: 'pl', pl: net.players }, slot);
+      if (!mm) { toast(avHtml(p.a, p.c) + ' <b>' + escName(p.n) + '</b> entró a tu grupo'); sfx('win'); }
+      refreshLobby(); renderSearch(); renderFriends();
       return;
     }
-    const slot = c.slot;
-    if (slot == null || net.conns.get(slot) !== c) return;
-    const s = pvpSol.get(slot);
+    if (c.slot == null || net.conns.get(c.slot) !== c) return;
+    const s = NM && !NM.ended ? soldiers.find((o) => o.remote && o.hs === c.slot) : null;
     switch (d.t) {
-      case 'st': if (s && mode === 'pvp') applyState(s, d); break;
-      case 'shot': if (s && mode === 'pvp' && net.inMatch) { remoteShot(s, d); hostBroadcast({ t: 'shot', s: slot, w: d.w ? 1 : 0, o: d.o, d: d.d }, slot); } break;
-      case 'hit': hostDamage(num(d.v, -1), num(d.d), slot, !!d.h, d.w === 'shotgun' ? 'shotgun' : 'rifle'); break;
-      case 'spawn': hostSpawn(slot, d.p); break;
+      case 'st': if (s) applyState(s, d); break;
+      case 'sh': if (s && s.alive) hostShot(s, d); break;
+      case 'hit': if (s) hostHit(s, d); break;
+      case 'n': if (s && s.alive) hostNade(s, d); break;
+      case 'use': if (s && s.alive && s.item === 'shield') useItem(s); break;
+      case 'sp': if (s) hostRespawn(s, d); break;
+      case 'fall': if (s && s.alive) kill(s, null, 'fall'); break;
+      case 'qt': if (s) remoteGone(s); break;
+      case 'leave': hostDrop(c); break;
     }
   }
   function hostDrop(c) {
     if (c.slot == null || net.conns.get(c.slot) !== c) return;
     const slot = c.slot; net.conns.delete(slot); c.slot = null;
     try { c.close(); } catch (e) { /* nada */ }
+    const p = net.players.find((q) => q.s === slot);
     net.players = net.players.filter((q) => q.s !== slot);
-    hostBroadcast({ t: 'roster', pl: net.players });
-    applyRoster(net.players);
-    if (net.inMatch && !net.ended && mode === 'pvp' && net.players.length < 2) hostEnd(true);
+    hostBroadcast({ t: 'pl', pl: net.players });
+    const s = NM && !NM.ended ? soldiers.find((o) => o.remote && o.hs === slot) : null;
+    if (s) remoteGone(s);
+    if (p && p.party && state === 'menu') toast('<b>' + escName(p.n) + '</b> salió del grupo');
+    refreshLobby(); renderSearch(); renderFriends();
   }
-  function hostStart() {
-    if (!net.host || net.players.length < 2) return;
-    net.inMatch = true; net.ended = false;
-    hostBroadcast({ t: 'start' });
-    startPvp();
-  }
-  function hostDamage(vs, amount, as, head, how) {
-    const t = pvpSol.get(vs), a = pvpSol.get(as), now = netNow();
-    if (!t || !a || t === a || !t.alive || now < t.protUntil || !net.inMatch || net.ended) return;
-    t.hp -= clamp(amount, 0, 25); t.lastHurtT = now;
-    if (t.hp > 0) return;
-    t.hp = 0; t.alive = false; a.kills++;
-    const msg = { t: 'kill', v: vs, k: as, how, h: head ? 1 : 0, ks: killsArr() };
-    hostBroadcast(msg); onKill(msg);
-    if (a.kills >= PVP_WIN) hostEnd(false);
-  }
-  function hostSpawn(slot, p) {
-    const s = pvpSol.get(slot);
-    if (!s || !net.inMatch || net.ended) return;
-    s.alive = true; s.hp = s.maxHp; s.protUntil = netNow() + 1.5; s.lastHurtT = -99;
-    if (s !== P && Array.isArray(p)) { s.hasState = false; applyState(s, { p, y: s.yaw, pi: 0, w: s.wi, c: 0 }); }
-  }
-  function hostEnd(alone) {
-    if (net.ended) return;
-    const list = [...pvpSol.values()].sort((a, b) => b.kills - a.kills);
-    const msg = { t: 'end', w: alone ? net.slot : list[0] ? list[0].slot : -1, ks: killsArr(), alone: alone ? 1 : 0 };
-    hostBroadcast(msg); onEnd(msg);
+  // Un jugador se fue en plena partida: un bot sigue en su lugar
+  function remoteGone(s) {
+    if (!s.remote) return;
+    Object.assign(s, { remote: false, isBot: true, hs: -1, skill: s.team === P.team ? ALLY_SKILL : diff, strafeDir: 1, think: 0, burst: 0, nadeCd: 12, route: null, target: null, nades: 0, goal: null, boxGoal: null, stuckT: 0, retreatT: 0, alertT: 0 });
+    if (!s.wdef) s.wdef = mode === 'ffa' ? PISTOL : WEAPONS[0];
+    s.ammo = s.wdef.mag; s.reloadT = 0;
+    if (!s.alive) { s.deathT = 2; s.respawnT = mode === 'teams' ? 3 : Infinity; }
+    if (s.label) { s.label.material.emissiveTexture.dispose(); s.label.material.dispose(); s.label.dispose(); s.label = null; }
+    bots.push(s);
+    addNote(s, 'se fue de la partida (sigue un bot)');
+    hostBroadcast({ t: 'gone', o: s.nid });
   }
 
-  // --- Los que entran a la sala ---
-  function clientMsg(d) {
+  // ------------------------------------------------------------------
+  // Buscar partida: temporizador a la vista; a los 15 s empieza igual y los lugares vacíos los ocupan bots
+  // ------------------------------------------------------------------
+  const modeInfo = () => ({ m: cfg.mode, map: cfg.map, sq: cfg.squad, pv: cfg.pvp });
+  function applyMode(d) {
     if (!d || typeof d !== 'object') return;
-    switch (d.t) {
-      case 'welcome': applyRoster(d.pl); if (d.im) startPvp(d.ks); else showOnlineView(); break;
-      case 'roster': applyRoster(d.pl); break;
-      case 'start': startPvp(); break;
-      case 'bye': netLeave('El creador cerró la sala.'); break;
-      case 'snap':
-        if (mode !== 'pvp' || !Array.isArray(d.pl)) break;
-        for (const e of d.pl) {
-          if (!e || typeof e !== 'object') continue;
-          if (e.s === net.slot) { if (e.a && P.alive) P.hp = clamp(num(e.hp, P.hp), 0, 200); P.kills = num(e.k, P.kills); continue; }
-          const s = pvpSol.get(e.s); if (!s) continue;
-          const was = s.alive; s.alive = !!e.a;
-          if (s.alive && !was) { s.hasState = false; s.deadT = 0; } // volvió a aparecer: salta directo a su lugar
-          applyState(s, e); s.hp = num(e.hp); s.kills = num(e.k);
-        }
-        break;
-      case 'shot': if (mode === 'pvp') remoteShot(pvpSol.get(d.s), d); break;
-      case 'kill': if (mode === 'pvp') onKill(d); break;
-      case 'end': net.inMatch = false; if (mode === 'pvp') onEnd(d); break;
-    }
+    if (['teams', 'ffa', 'pvp'].includes(d.m)) cfg.mode = d.m;
+    if (['plaza', 'casa', 'barrio'].includes(d.map)) cfg.map = d.map;
+    cfg.squad = d.sq === 'duo' ? 'duo' : 'solo'; cfg.pvp = d.pv === '2v2' ? '2v2' : '3';
+    showModePick();
   }
-  function applyRoster(pl) {
-    if (!Array.isArray(pl)) return;
-    net.players = pl.filter((p) => p && Number.isInteger(p.s) && p.s >= 0 && p.s < PVP_MAX).map((p) => ({ s: p.s, n: cleanName(p.n), a: avIdx(p.a), id: pidOk(p.id) }));
-    if (mode === 'pvp' && state !== 'menu') {
-      const want = new Set(net.players.map((p) => p.s));
-      for (const [slot, s] of [...pvpSol]) if (s !== P && !want.has(slot)) { addNote(s, 'se fue de la sala'); removeRemote(slot); }
-      for (const p of net.players) if (p.s !== net.slot && !pvpSol.has(p.s)) addNote(addRemote(p.s, p.n), 'entró a la sala');
-      soldiers = [...pvpSol.values()];
-      setupScoreHud(); updateHud(true);
+  function modeChanged() { if (net.on && net.host) hostBroadcast({ t: 'pm', ...modeInfo() }); }
+  const mmKey = () => (cfg.mode === 'ffa' ? 'bc-' + cfg.map + '-' + cfg.squad : cfg.mode === 'pvp' ? 'pv-' + cfg.pvp : 'eq');
+  const modeCap = () => (cfg.mode === 'pvp' ? (cfg.pvp === '2v2' ? 4 : 3) : 8); // jugadores de verdad (el resto, bots)
+  const partyLimit = () => (cfg.mode === 'pvp' ? (cfg.pvp === '2v2' ? 2 : 3) : PARTY_MAX);
+  const modeLabel = () => (cfg.mode === 'ffa' ? 'Batalla campal · ' + MAPS[cfg.map].name + ' · ' + (cfg.squad === 'duo' ? 'Dúos' : 'Solo')
+    : cfg.mode === 'pvp' ? 'PvP por rondas · ' + (cfg.pvp === '2v2' ? '2 vs 2' : '1 vs 1 vs 1') : 'Por equipos · Jardín');
+  const mmId = (key, i) => NET_PREFIX + 'mm-' + key + '-' + i;
+  const srMsg = () => ({ t: 'sr', e: r2(netNow() - SR.t0), n: net.on ? net.players.length : 1, cap: SR.cap, l: SR.label });
+  async function startSearch(again) {
+    initAudio();
+    if (SR || state !== 'menu' || !account) return;
+    if (net.on && !net.host) { toast('👑 El líder del grupo es el que inicia la partida'); return; }
+    const party = net.on ? net.players.filter((p) => p.party).length : 1;
+    if (party > partyLimit()) { toast(`En ${escName(modeLabel())} el grupo puede ser de hasta ${partyLimit()} jugadores.`); return; }
+    if (!hasNet()) { toast(OFFLINE_TXT); beginMatch(); return; } // sin internet: directo contra bots
+    if (net.on) kickStrangers();
+    SR = { host: true, key: mmKey(), cap: modeCap(), label: modeLabel(), t0: netNow(), mm: null, bt: 0, note: again ? 'Sigo buscando…' : 'Buscando jugadores…' };
+    showSearch();
+    const my = SR;
+    try { await loadPeer(); } catch (e) { if (SR === my) SR.note = 'No se pudo conectar: si no aparece nadie, juegas con bots.'; return; }
+    if (party <= 1) { // solo: primero se fija si alguien ya está buscando lo mismo
+      if (net.on) leaveRoom();
+      if (!FR.ready && !FR.peer) startPresence();
+      const found = await probeSlots(my.key);
+      if (SR !== my) { if (found && net.on && !net.host) leaveRoom(); return; } // cancelaste mientras tanto
+      if (found) return; // entraste a la búsqueda de otro jugador: ahora manda su temporizador
     }
-    if (!onUI.box.classList.contains('hidden')) renderRoom();
+    if (!(await ensureRoom())) { if (SR === my) SR.note = 'No se pudo conectar con el servidor: si no aparece nadie, juegas con bots.'; return; }
+    if (SR !== my) return;
+    hostBroadcast(srMsg());
+    for (let i = 0; i < MM_SLOTS && SR === my && !SR.mm; i++) await claimSlot(my, i);
+  }
+  // Prueba los lugares de búsqueda de ese modo: si alguien está buscando y hay lugar, entra
+  function probeSlots(key) {
+    return new Promise((done) => {
+      let left = MM_SLOTS, found = false;
+      for (let i = 0; i < MM_SLOTS; i++) {
+        connectTo(mmId(key, i), { mm: key }, 4500).then((r) => {
+          if (r === 'ok' && !found) { found = true; done(true); }
+          if (--left === 0 && !found) done(false);
+        });
+      }
+    });
+  }
+  // Ocupa un lugar de búsqueda para que los demás te encuentren
+  function claimSlot(my, i) {
+    return new Promise((done) => {
+      const peer = new Peer(mmId(my.key, i), peerOpts());
+      const to = setTimeout(() => { try { peer.destroy(); } catch (e) { /* nada */ } done(false); }, 8000);
+      peer.on('open', () => {
+        clearTimeout(to);
+        if (SR !== my || my.mm) { peer.destroy(); done(true); return; }
+        my.mm = peer; done(true);
+      });
+      peer.on('connection', (c) => { if (SR === my && my.mm === peer && net.on && net.host) hostAccept(c); else c.close(); });
+      peer.on('error', () => { if (my.mm === peer) return; clearTimeout(to); try { peer.destroy(); } catch (e) { /* nada */ } done(false); });
+    });
+  }
+  function showSearch() {
+    $('mapPick').classList.add('hidden'); $('pvpPick').classList.add('hidden');
+    if (state === 'menu') $('search').classList.remove('hidden');
+    clearInterval(searchIv); searchIv = setInterval(searchTick, 250);
+    renderSearch();
+  }
+  function stopSearch(cancel) {
+    if (!SR) return;
+    const my = SR; SR = null;
+    if (my.mm) { // deja libre el lugar de búsqueda, pero sin cortar a los que ya entraron por ahí
+      const mm = my.mm; my.mm = null;
+      try { mm.disconnect(); } catch (e) { /* nada */ }
+      if (net.on && net.host) net.oldMM.push(mm); else setTimeout(() => { try { mm.destroy(); } catch (e) { /* nada */ } }, 400);
+    }
+    clearInterval(searchIv); $('search').classList.add('hidden');
+    if (cancel && my.host && net.on && net.host) { hostBroadcast({ t: 'sx' }); kickStrangers('cancel'); }
+    refreshLobby();
+  }
+  function searchTick() {
+    if (!SR) return;
+    if (state === 'menu' && $('search').classList.contains('hidden')) $('search').classList.remove('hidden');
+    renderSearch();
+    if (!SR.host) return;
+    const e = netNow() - SR.t0, n = net.on && net.host ? net.players.length : 1;
+    if (e >= SEARCH_WAIT || (n >= SR.cap && n > 1)) { beginMatch(); return; }
+    if (net.on && net.host && (SR.bt -= 0.25) <= 0) { SR.bt = 0.5; hostBroadcast(srMsg()); }
+  }
+  function renderSearch() {
+    if (!SR) return;
+    const e = SR.host ? netNow() - SR.t0 : num(SR.e) + (netNow() - SR.rx);
+    const list = net.on ? net.players : [{ s: 0, ...myInfo(), party: true }];
+    const n = SR.host ? list.length : num(SR.n, list.length), cap = num(SR.cap, 8);
+    $('sMode').textContent = SR.label || '';
+    $('sTime').textContent = fmtTime(e);
+    $('sFill').style.width = Math.min(100, (e / SEARCH_WAIT) * 100) + '%';
+    $('sInfo').textContent = e < SEARCH_WAIT ? `Jugadores encontrados: ${n} de ${cap}. A los ${SEARCH_WAIT} segundos empieza igual y los lugares vacíos los ocupan bots.` : '¡Empezando!';
+    $('sPlayers').innerHTML = list.map((p) => `<li>${avHtml(p.a, p.c)}${escName(p.n)}${p.s === net.slot ? ' (tú)' : ''}${p.s === 0 && net.on ? ' 👑' : ''}</li>`).join('');
+    $('sNote').textContent = SR.host ? SR.note || '' : net.stranger ? 'Entraste a la búsqueda de otro jugador.' : 'El líder del grupo está buscando partida.';
+    $('sNow').classList.toggle('hidden', !SR.host);
+    $('sCancel').textContent = SR.host || net.stranger ? 'Cancelar' : 'Salir del grupo';
+  }
+  function onSearchMsg(d) {
+    if (!d || net.host) return;
+    if (!SR) { SR = { host: false }; showSearch(); }
+    Object.assign(SR, { e: num(d.e), rx: netNow(), n: num(d.n), cap: num(d.cap, 8), label: escName(d.l).slice(0, 60) });
+    renderSearch();
+  }
+  // ¡Empieza! Si hay otros jugadores conectados es online (tú eres el host); si no, contra bots
+  function beginMatch() {
+    stopSearch(false);
+    NM = net.on && net.host && net.players.length > 1 ? { host: true, ended: false } : null;
+    startMatch();
+  }
+  function cancelSearch() {
+    if (!SR) return;
+    if (SR.host) { stopSearch(true); return; }
+    stopSearch(); leaveRoom(); // en la búsqueda de otro: sales de esa búsqueda (o del grupo)
   }
 
-  // --- Soldaditos de los otros jugadores ---
-  function nameLabel(text, hex) {
+  // ------------------------------------------------------------------
+  // La partida online del lado del host
+  // ------------------------------------------------------------------
+  // Los otros jugadores ocupan el lugar de bots: los amigos van a tu equipo, los demás se reparten
+  function adoptHumans() {
+    const humans = net.players.filter((p) => p.s !== net.slot).sort((a, b) => (b.party ? 1 : 0) - (a.party ? 1 : 0));
+    const humansIn = new Map([[P.team, 1]]), partyTeams = new Set([P.team]);
+    const solo = (mode === 'ffa' && !duo) || (mode === 'pvp' && pvpKind === '3');
+    for (const h of humans) {
+      const free = (t) => bots.filter((b) => b.team === t).length;
+      const teams = [...new Set(bots.map((b) => b.team))];
+      if (!teams.length) break;
+      let team = null;
+      if (solo) team = teams.find((t) => !humansIn.has(t)) ?? teams[0];
+      else {
+        if (h.party) team = [...partyTeams].find((t) => free(t) > 0) ?? null;
+        if (team == null) team = teams.slice().sort((a, b) => free(b) - free(a) || (humansIn.get(a) || 0) - (humansIn.get(b) || 0))[0];
+        if (h.party) partyTeams.add(team);
+      }
+      const b = bots.find((x) => x.team === team);
+      if (!b) continue;
+      humansIn.set(team, (humansIn.get(team) || 0) + 1);
+      bots.splice(bots.indexOf(b), 1);
+      const cls = mode !== 'pvp' && CLASSES[h.cls] ? CLASSES[h.cls] : CLASSES.fusilero;
+      Object.assign(b, { isBot: false, remote: true, hs: h.s, name: h.n, av: h.a, tgt: b.pos.clone(), hasState: false, deadT: 0, maxHp: cls.hp, hp: cls.hp, lastSt: 0, yawT: null, item: null });
+      b.label = nameLabel(h.n); b.label.parent = b.mesh; b.label.position.y = 2.3;
+    }
+  }
+  const hexOf = (s) => (mode === 'teams' ? TEAM_HEX[s.team] : s === P ? myHex() : s.hex || '#5aa2ff');
+  const stormArr = () => [storm.on ? 1 : 0, r2(storm.cx), r2(storm.cz), r2(storm.r), r2(storm.toX), r2(storm.toZ), r2(storm.toR), r2(storm.fx), r2(storm.fz), r2(storm.fr), storm.phase, Number.isFinite(storm.t) ? r2(storm.t) : -1, storm.shrinking ? 1 : 0, r2(storm.R0)];
+  function applyStorm(a) {
+    if (!Array.isArray(a) || a.length < 14 || !a[0]) return;
+    [storm.cx, storm.cz, storm.r, storm.toX, storm.toZ, storm.toR, storm.fx, storm.fz, storm.fr] = a.slice(1, 10).map((v) => num(v));
+    storm.phase = num(a[10]) | 0; storm.t = num(a[11]) < 0 ? Infinity : num(a[11]); storm.shrinking = !!a[12]; storm.R0 = num(a[13], storm.R0);
+  }
+  const boxState = () => ({ a: boxes[0].active ? 1 : 0, x: r2(boxes[0].pos.x), z: r2(boxes[0].pos.z), d: boxDrops, dt: r2(dropT) });
+  const pkArr = (p) => [p.id, Math.max(0, PK_KINDS.indexOf(p.kind)), r2(p.pos.x), r2(p.pos.y), r2(p.pos.z), p.active ? 1 : 0, p.temp ? 1 : 0];
+  const roundMsg = () => ({ n: RD.n, lo: RD.lo, w: RD.wins.slice(), tt: r2(RD.t), sp: soldiers.map((s) => v3a(s.pos)) });
+  function netBox() { if (isHostNet()) hostBroadcast({ t: 'bx', ...boxState() }); }
+  function netPk(p) { if (isHostNet() && p) hostBroadcast({ t: 'pu', e: pkArr(p) }); }
+  function hostSendStart() {
+    const ro = soldiers.map((s) => [s.team, s === P ? myInfo().n : s.name, hexOf(s), s === P || s.remote ? 1 : 0, gunIdx(s === P ? curDef() : s.wdef || PISTOL)]);
+    const base = { t: 'ms', mode, map: curMap.id, duo: duo ? 1 : 0, pk: pvpKind, ro, st: stormArr(), bx: boxState(), pks: pickups.map(pkArr), rd: mode === 'pvp' ? roundMsg() : null };
+    for (const s of soldiers) if (s.remote) netTo(s, { ...base, me: s.nid, sp: v3a(s.pos) });
+  }
+  function applyState(s, d) {
+    if (!Array.isArray(d.p)) return;
+    const now = netNow(), x = clamp(num(d.p[0]), -300, 300), y = clamp(num(d.p[1]), -40, 150), z = clamp(num(d.p[2]), -300, 300);
+    if (s.lastSt) { const dt = Math.max(0.03, now - s.lastSt); s.vel.set((x - s.tgt.x) / dt, 0, (z - s.tgt.z) / dt); }
+    s.lastSt = now;
+    s.tgt.set(x, y, z);
+    if (!s.hasState || V3.DistanceSquared(s.pos, s.tgt) > 36) s.pos.copyFrom(s.tgt);
+    s.hasState = true;
+    s.yawT = num(d.y, s.yaw); s.pitch = clamp(num(d.pi), -1.5, 1.5); s.h = d.c ? H_CROUCH : H;
+    s.wdef = gunAt(d.w);
+  }
+  const shotQ = [];
+  function queueShot(s, def, o, dirs) {
+    const e = [s.nid, gunIdx(def), r2(o.x), r2(o.y), r2(o.z)];
+    for (const d of dirs) e.push(r3(d.x), r3(d.y), r3(d.z));
+    shotQ.push(e);
+    if (shotQ.length > 300) shotQ.splice(0, shotQ.length - 300);
+  }
+  function hostShot(s, d) {
+    if (!Array.isArray(d.o) || !Array.isArray(d.d)) return;
+    const def = gunAt(d.w), o = aV3(d.o), dirs = [];
+    for (const v of d.d.slice(0, 10)) {
+      if (!Array.isArray(v)) continue;
+      const dir = new V3(num(v[0]), num(v[1]), num(v[2]));
+      if (dir.lengthSquared() < 0.5) continue;
+      dir.normalize(); dirs.push(dir); spawnProjectile(s, def, o.clone(), dir, 0);
+    }
+    sfx(def.sound, Math.max(0.08, volAt(o))); s.wdef = def;
+    queueShot(s, def, o, dirs);
+  }
+  function hostHit(s, d) {
+    const t = soldiers[num(d.v, -1) | 0];
+    if (!t || t === s || !s.alive || t.team === s.team) return;
+    if (V3.Distance(t.pos, s.pos) > 160) return;
+    const how = ALL_GUNS.some((g) => g.id === d.w) ? d.w : 'rifle';
+    damage(t, clamp(num(d.d), 0, 115), s, !!d.h, how);
+  }
+  function hostNade(s, d) {
+    const mega = !!d.m;
+    if (mega) { if (s.item !== 'mega') return; s.item = null; }
+    const v = aV3(d.v); v.x = clamp(v.x, -40, 40); v.y = clamp(v.y, -40, 40); v.z = clamp(v.z, -40, 40);
+    const p = aV3(d.p);
+    if (V3.Distance(p, s.pos) > 6) p.copyFrom(eyeOf(s));
+    throwNade(s, v, mega, p);
+  }
+  function hostRespawn(s, d) {
+    if (mode !== 'teams' || s.alive || gameTime - (s.diedAt || 0) < 2.5) return;
+    const p = aV3(d.p);
+    Object.assign(s, { alive: true, hp: s.maxHp, spawnProt: 1.5, lastHurtT: -99, deadT: 0, hasState: true, item: null, shieldT: 0 });
+    s.pos.copyFrom(p); s.tgt.copyFrom(p); setShield(s, false);
+    if (s.marker) s.marker.setEnabled(true);
+  }
+  function netKill(t, a, how, head) {
+    if (t.remote || t === P) t.diedAt = gameTime;
+    hostBroadcast({ t: 'k', v: t.nid, k: a ? a.nid : -1, h: how, hd: head ? 1 : 0, sc: mode === 'teams' ? score.slice() : undefined });
+    if (mode === 'ffa') {
+      for (const s of soldiers) if (s.remote && !s.alive && !s.outSent && !teamAlive(s.team)) { s.outSent = true; netTo(s, { t: 'o', pl: teamsAlive() + 1 }); }
+    }
+  }
+  function netNade(owner, pos, vel, mega) {
+    const m = { t: 'n', p: v3a(pos), v: v3a(vel), m: mega ? 1 : 0 };
+    if (isHostNet()) hostBroadcast({ ...m, o: owner.nid });
+    else if (owner === P) netSendHost(m);
+  }
+  function netShot(o, dirs, def) {
+    if (isHostNet()) queueShot(P, def, o, dirs);
+    else netSendHost({ t: 'sh', w: gunIdx(def), o: v3a(o), d: dirs.map((d) => [r3(d.x), r3(d.y), r3(d.z)]) });
+  }
+  function netHit(t, dmg, head, how) {
+    hitmarker(head); sfx(head ? 'head' : 'hit');
+    netSendHost({ t: 'hit', v: t.nid, d: r2(dmg), h: head ? 1 : 0, w: how });
+  }
+  function netSpawn() { netSendHost({ t: 'sp', p: v3a(P.pos) }); }
+
+  // --- PvP por rondas (lo decide el host, o tú si juegas solo) ---
+  function pvpSpawn(team) {
+    const S = CUBOS_S - 4;
+    let cx = 0, cz = 0;
+    if (pvpKind === '2v2') cz = team === 0 ? -S + 3 : S - 3;
+    else { const a = -Math.PI / 2 + team * (Math.PI * 2 / 3); cx = Math.cos(a) * (S - 5); cz = Math.sin(a) * (S - 5); }
+    for (let i = 0; i < 60; i++) {
+      const x = clamp(cx + rand(-8, 8), -S, S), z = clamp(cz + rand(-4, 4), -S, S);
+      if (!freeSpot(x, z)) continue;
+      if (soldiers.some((s) => s.alive && Math.hypot(s.pos.x - x, s.pos.z - z) < 1.8)) continue;
+      return new V3(x, 0.05, z);
+    }
+    return new V3(cx, 0.05, cz);
+  }
+  function roundStart(first) {
+    RD.n++; RD.lo = (RD.n - 1) % LOADOUTS.length; RD.phase = 'fight'; RD.t = ROUND_TIME;
+    for (const s of soldiers) s.alive = false; // así nadie aparece encima de otro
+    P.weapons = startWeapons(); P.wi = 0; buildSlots();
+    for (const s of soldiers) { respawn(s); s.spawnProt = 2; }
+    if (!first) { showBanner('🧊 RONDA ' + RD.n + ' · ' + LOADOUTS[RD.lo].name.toUpperCase()); sfx('swap'); killerName = null; }
+    if (isHostNet() && !first) hostBroadcast({ t: 'rd', ...roundMsg() });
+    updateHud(true);
+  }
+  function updateRounds(dt) {
+    RD.t -= dt;
+    if (!isClient() && state !== 'over') {
+      if (RD.phase === 'fight') {
+        const alive = new Set(soldiers.filter((s) => s.alive).map((s) => s.team));
+        if (alive.size <= 1) roundEnd(alive.size ? [...alive][0] : -1, false);
+        else if (RD.t <= 0) { // se acabó el tiempo: gana el equipo con más vida
+          const hp = [0, 0, 0];
+          for (const s of soldiers) if (s.alive) hp[s.team] += s.hp;
+          const top = Math.max(...hp), ws = [0, 1, 2].filter((t) => hp[t] === top);
+          roundEnd(ws.length === 1 ? ws[0] : -1, true);
+        }
+      } else if (RD.t <= 0) roundStart(false);
+    }
+    const txt = RD.phase === 'fight' ? `⏱ Ronda ${RD.n} · ${fmtTime(Math.max(0, RD.t))}` : `Próxima ronda en ${Math.max(1, Math.ceil(RD.t))}…`;
+    if (hud.storm.textContent !== txt) hud.storm.textContent = txt;
+  }
+  function roundEnd(w, timeUp) {
+    if (w >= 0) RD.wins[w]++;
+    const msg = { t: 're', w, tu: timeUp ? 1 : 0, wins: RD.wins.slice() };
+    if (isHostNet()) hostBroadcast(msg);
+    onRoundEnd(msg);
+    if (w >= 0 && RD.wins[w] >= PVP_WINS) endMatch();
+  }
+  function onRoundEnd(d) {
+    if (Array.isArray(d.wins)) RD.wins = [0, 1, 2].map((i) => num(d.wins[i]));
+    RD.phase = 'break'; RD.t = ROUND_BREAK;
+    const w = num(d.w, -1), mine = w === P.team;
+    const head = d.tu ? '⏱ ¡TIEMPO! ' : '';
+    showBanner(w < 0 ? head + '¡EMPATE!' : head + (mine ? (pvpKind === '2v2' ? '¡TU EQUIPO GANÓ LA RONDA!' : '¡GANASTE LA RONDA!') : 'Ronda para ' + escName(pvpTeamName(w)).toUpperCase()));
+    sfx(mine ? 'win' : 'swap');
+    updateHud(true);
+  }
+
+  // ------------------------------------------------------------------
+  // La partida online del lado de los demás jugadores (clientes)
+  // ------------------------------------------------------------------
+  function nameLabel(text) {
     const t = new BABYLON.DynamicTexture('nl', { width: 256, height: 64 }, scene, true);
     const c = t.getContext(); c.clearRect(0, 0, 256, 64);
     c.font = 'bold 34px "Trebuchet MS", sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
-    c.lineWidth = 7; c.strokeStyle = 'rgba(20,20,40,.9)'; c.strokeText(text, 128, 34); c.fillStyle = hex; c.fillText(text, 128, 34);
+    c.lineWidth = 7; c.strokeStyle = 'rgba(20,20,40,.9)'; c.strokeText(text, 128, 34); c.fillStyle = '#ffffff'; c.fillText(text, 128, 34);
     t.update(); t.hasAlpha = true;
     const m = new BABYLON.StandardMaterial('nlm', scene);
     m.emissiveTexture = t; m.opacityTexture = t; m.disableLighting = true; m.fogEnabled = false; m.backFaceCulling = false;
@@ -3725,189 +4376,354 @@
     pl.material = m; pl.billboardMode = BABYLON.Mesh.BILLBOARDMODE_ALL; pl.isPickable = false;
     return pl;
   }
-  function addRemote(slot, name) {
-    const s = makeSoldier(slot, false, name);
-    Object.assign(s, { remote: true, slot, hex: PVP_COLORS[slot], alive: false, hp: 100, maxHp: 100, tgt: new V3(), hasState: false, wi: 0, deadT: 0, protUntil: 0 });
-    s.mesh = makeSoldierMesh('net' + slot, s.hex); s.mesh.setEnabled(false);
-    s.label = nameLabel(escName(name), ['#8ec5ff', '#ff8a95', '#8fe39b'][slot]); s.label.parent = s.mesh; s.label.position.y = 2.3;
-    setSoldierGun(s, PVP_GUNS[0].id);
-    pvpSol.set(slot, s);
-    return s;
-  }
-  function removeRemote(slot) {
-    const s = pvpSol.get(slot);
-    if (!s || s === P) return;
-    if (s.label) { s.label.material.emissiveTexture.dispose(); s.label.material.dispose(); }
-    removeCaster(s.mesh); s.mesh.dispose();
-    pvpSol.delete(slot);
-  }
-  function applyState(s, d) {
-    const p = d.p;
-    if (!Array.isArray(p)) return;
-    s.tgt.set(clamp(num(p[0]), -60, 60), clamp(num(p[1]), -20, 40), clamp(num(p[2]), -60, 60));
-    if (!s.hasState || V3.DistanceSquared(s.pos, s.tgt) > 36) s.pos.copyFrom(s.tgt);
-    s.hasState = true;
-    s.yaw = num(d.y, s.yaw); s.pitch = clamp(num(d.pi), -1.5, 1.5); s.wi = d.w ? 1 : 0; s.h = d.c ? H_CROUCH : H;
-  }
-  function remoteShot(s, d) {
-    if (!s || s === P || !Array.isArray(d.o) || !Array.isArray(d.d)) return;
-    const def = PVP_GUNS[d.w ? 1 : 0], o = new V3(num(d.o[0]), num(d.o[1]), num(d.o[2]));
-    s.wi = d.w ? 1 : 0;
-    for (const v of d.d.slice(0, 10)) {
-      if (!Array.isArray(v)) continue;
-      const dir = new V3(num(v[0]), num(v[1]), num(v[2]));
-      if (dir.lengthSquared() < 0.5) continue;
-      spawnProjectile(s, def, o.clone(), dir.normalize(), 0); // solo se ve: el daño lo avisa el que disparó
-    }
-    sfx(def.sound, Math.max(0.12, volAt(o)));
-  }
-  function netShot(o, dirs) {
-    if (!net.on) return;
-    const msg = { t: 'shot', w: P.wi, o: [r2(o.x), r2(o.y), r2(o.z)], d: dirs.map((d) => [r3(d.x), r3(d.y), r3(d.z)]) };
-    if (net.host) hostBroadcast({ ...msg, s: net.slot }); else netSendHost(msg);
-  }
-  function netHit(t, dmg, head, how) {
-    hitmarker(head); sfx(head ? 'head' : 'hit');
-    if (net.host) hostDamage(t.slot, dmg, net.slot, head, how);
-    else netSendHost({ t: 'hit', v: t.slot, d: r2(dmg), h: head ? 1 : 0, w: how });
-  }
-  function netSpawn() {
-    if (!net.on) return;
-    const p = [r2(P.pos.x), r2(P.pos.y), r2(P.pos.z)];
-    if (net.host) hostSpawn(net.slot, p); else netSendHost({ t: 'spawn', p });
-  }
-  function onKill(d) {
-    applyKills(d.ks);
-    const v = pvpSol.get(d.v), k = pvpSol.get(d.k);
-    if (!v) return;
-    v.alive = false; v.hp = 0; v.deaths++;
-    confetti(chestOf(v), 1);
-    addFeed(k && k !== v ? k : null, v, d.how === 'shotgun' ? 'shotgun' : 'rifle', !!d.h);
-    if (v === P) { P.deathT = 3; P.reloadT = 0; killerName = k && k !== P ? escName(k.name) : null; }
-    else v.deadT = 1.2;
-    if (k === P && v !== P) { sfx('kill'); showBanner(d.h ? '¡TIRO A LA CABEZA! +1' : '¡ELIMINADO! +1'); }
-    updateHud(true);
-  }
-  function onEnd(d) {
-    net.inMatch = false; net.ended = true;
-    applyKills(d.ks);
-    state = 'over';
-    const w = pvpSol.get(d.w), won = w === P;
-    const list = [...pvpSol.values()].sort((a, b) => b.kills - a.kills);
-    $('overTitle').textContent = won ? '¡GANASTE!' : w ? '¡Ganó ' + escName(w.name) + '!' : 'Se terminó la partida';
-    $('overTitle').style.color = won ? '#e0a800' : w ? w.hex : '#3a86ff';
-    accAddGame(won, P.kills);
-    $('overStats').innerHTML = (d.alone ? 'Los demás jugadores se fueron de la sala.<br>' : '') +
-      list.map((s, i) => `${i + 1}º <b style="color:${s.hex}">${s === P ? 'Tú' : escName(s.name)}</b> ${s.kills}`).join(' · ') + `<br>Veces que caíste: <b>${P.deaths}</b>`;
-    $('again').textContent = 'Volver a la sala';
-    ui.over.classList.remove('hidden'); ui.touch.classList.add('hidden'); ui.pause.classList.add('hidden');
-    sfx(won ? 'win' : 'lose');
-    if (won) for (let i = 0; i < 4; i++) confetti(new V3(P.pos.x + rand(-3, 3), P.pos.y + 3, P.pos.z + rand(-3, 3)), 2);
-    if (document.pointerLockElement) document.exitPointerLock();
-    wantsLock = false; mouseDown = false;
-  }
-
-  function startPvp(ks) {
+  function onMatchStart(d) {
+    const ro = Array.isArray(d.ro) ? d.ro.slice(0, 64) : [];
+    const me = num(d.me, -1) | 0;
+    if (!ro[me]) return;
     initAudio();
-    closeOnline(); $('mapPick').classList.add('hidden'); ui.over.classList.add('hidden');
-    net.inMatch = true; net.ended = false;
-    mode = 'pvp'; duo = false;
-    setMap('cubos');
-    bots.forEach((b) => { removeCaster(b.mesh); b.mesh.dispose(); }); bots = [];
-    clearPickups(); clearTags(); stormInit(); hud.stormfx.classList.remove('on');
+    ['mapPick', 'pvpPick', 'friends', 'profile', 'search'].forEach((id) => $(id).classList.add('hidden'));
+    if (!settingsUI.classList.contains('hidden')) closeSettings();
+    document.body.classList.remove('account-open');
+    clearInterval(FR.pollIv);
+    NM = { host: false, ended: false };
+    mode = ['teams', 'ffa', 'pvp'].includes(d.mode) ? d.mode : 'teams'; duo = mode === 'ffa' && !!d.duo; pvpKind = d.pk === '2v2' ? '2v2' : '3';
+    setMap(MAPS[d.map] && !(mode === 'teams' && d.map !== 'jardin') ? d.map : mode === 'pvp' ? 'cubos' : mode === 'ffa' ? 'plaza' : 'jardin');
+    disposeOthers();
+    P.team = num(ro[me][0]) | 0; P.nid = me; P.mate = null;
+    const marks = mode === 'teams' || duo || (mode === 'pvp' && pvpKind === '2v2');
+    soldiers = ro.map((e, i) => {
+      if (i === me) return P;
+      const team = num(e && e[0]) | 0, name = escName(e && e[1]).slice(0, 16) || 'Soldadito';
+      const hex = /^#[0-9a-f]{6}$/i.test(e && e[2]) ? e[2] : '#5aa2ff';
+      const s = makeSoldier(team, false, name);
+      Object.assign(s, { remote: true, nid: i, hex, tgt: new V3(), hasState: false, deadT: 0, yawT: null, wdef: gunAt(e && e[4]), human: !!(e && e[3]) });
+      s.mesh = makeSoldierMesh('n' + i, hex); s.mesh.setEnabled(false);
+      if (marks && team === P.team) addMarker(s);
+      if (s.human) { s.label = nameLabel(name); s.label.parent = s.mesh; s.label.position.y = 2.3; }
+      return s;
+    });
+    bots = [];
+    if (duo) for (const s of soldiers) s.mate = soldiers.find((o) => o !== s && o.team === s.team) || null;
+    P.cls = mode === 'pvp' ? CLASSES.fusilero : CLASSES[chosenClass]; P.maxHp = P.cls.hp;
+    const rd = d.rd || {};
+    Object.assign(RD, { n: num(rd.n, 1) | 0, lo: clamp(num(rd.lo) | 0, 0, LOADOUTS.length - 1), wins: [0, 1, 2].map((i) => num(rd.w && rd.w[i])), phase: 'fight', t: num(rd.tt, ROUND_TIME) });
+    P.weapons = startWeapons(); P.wi = 0; buildSlots(); clearPickups();
+    setupScoreHud(); score.fill(0);
     projectiles.forEach((p) => giveMesh(p.key, p.mesh)); projectiles.length = 0;
     grenades.forEach((g) => giveMesh(g.key, g.mesh)); grenades.length = 0;
-    P.cls = CLASSES.fusilero; P.maxHp = 100; P.team = P.slot = net.slot; P.hex = PVP_COLORS[net.slot];
-    P.weapons = PVP_GUNS.map((def) => ({ def, ammo: def.mag })); P.wi = 0; buildSlots();
-    for (const slot of [...pvpSol.keys()]) removeRemote(slot);
-    pvpSol.clear(); pvpSol.set(net.slot, P);
-    for (const p of net.players) if (p.s !== net.slot) addRemote(p.s, p.n);
-    soldiers = [...pvpSol.values()];
-    soldiers.forEach((s) => { s.kills = 0; s.deaths = 0; });
-    applyKills(ks);
-    score.fill(0); hud.feed.innerHTML = '';
-    setupScoreHud();
-    respawn(P);
+    soldiers.forEach((s) => { s.kills = 0; s.deaths = 0; s.revives = duo ? 1 : 0; });
+    P.place = null; P.outT = null; P.waiting = false; P.spect = false; clearTags(); stormInit(); applyStorm(d.st);
+    respawn(P); P.pos.copyFrom(aV3(d.sp)); P.vel.setAll(0); P.yaw = Math.atan2(-P.pos.x, -P.pos.z);
+    resetBoxes(); if (d.bx) onBox(d.bx);
+    if (Array.isArray(d.pks)) d.pks.slice(0, 200).forEach(applyPk);
     P.crouchToggle = false; $('bCrouch').classList.remove('on');
-    gameTime = 0; P.nextShot = 0; P.reloadT = 0; lastHudKey = ''; pvpLastHp = P.hp; killerName = null;
-    $('pauseNote').classList.remove('hidden');
+    hud.feed.innerHTML = '';
+    gameTime = 0; P.nextShot = 0; P.reloadT = 0; lastHudKey = ''; killerName = null; netLastHp = P.hp;
+    $('pauseNote').textContent = 'Online la partida sigue mientras estás en pausa.'; $('pauseNote').classList.remove('hidden');
+    net.sendT = 0;
     resume();
-    showBanner('🧊 ¡A LOS CUBOS! Gana el primero en llegar a ' + PVP_WIN);
+    paintMyColor();
+    startBanner();
   }
-  function pvpCleanup() {
-    for (const slot of [...pvpSol.keys()]) removeRemote(slot);
-    pvpSol.clear(); soldiers = [P];
-    document.body.classList.remove('pvp'); $('pauseNote').classList.add('hidden');
-    P.hex = '#5aa2ff'; P.slot = 0;
-    $('again').textContent = 'Jugar otra vez';
+  function applySnap(d) {
+    const a = d.a;
+    if (Array.isArray(a)) {
+      for (let i = 0; i < soldiers.length && i * 8 + 7 < a.length; i++) {
+        const s = soldiers[i], o = i * 8, f = num(a[o + 5]) | 0;
+        if (s === P) { if (P.alive && f & 1) P.hp = clamp(num(a[o + 6]), 0, 250); continue; }
+        const alive = !!(f & 1);
+        if (alive && !s.alive) { s.hasState = false; s.deadT = 0; if (s.marker) s.marker.setEnabled(true); } // volvió a aparecer
+        else if (!alive && s.alive) s.deadT = 1.2;
+        s.alive = alive;
+        s.tgt.set(num(a[o]) / 20, num(a[o + 1]) / 20, num(a[o + 2]) / 20);
+        if (!s.hasState || V3.DistanceSquared(s.pos, s.tgt) > 36) s.pos.copyFrom(s.tgt);
+        s.hasState = true;
+        s.yawT = num(a[o + 3]) / 100; s.pitch = num(a[o + 4]) / 100; s.h = f & 2 ? H_CROUCH : H;
+        const sh = !!(f & 4);
+        if (sh !== s.shieldT > 0) { s.shieldT = sh ? 1 : 0; setShield(s, sh); }
+        s.hp = num(a[o + 6]); s.wdef = gunAt(a[o + 7]);
+      }
+    }
+    if (Array.isArray(d.sh)) playShots(d.sh);
   }
-  function pvpBackToRoom() { toMenu(true); openOnline(); }
-
-  // Se llama en cada cuadro mientras estás en una sala
-  function netUpdate(dt) {
-    const now = netNow();
-    const inGame = mode === 'pvp' && state !== 'menu';
-    for (const s of pvpSol.values()) {
-      if (s === P) continue;
-      if (s.hasState) { const k = 1 - Math.exp(-14 * dt); s.pos.x += (s.tgt.x - s.pos.x) * k; s.pos.y += (s.tgt.y - s.pos.y) * k; s.pos.z += (s.tgt.z - s.pos.z) * k; }
+  function playShots(list) {
+    for (const e of list.slice(0, 300)) {
+      if (!Array.isArray(e) || e.length < 8) continue;
+      const s = soldiers[num(e[0], -1) | 0];
+      if (!s || s === P) continue;
+      const def = gunAt(e[1]), o = new V3(num(e[2]), num(e[3]), num(e[4]));
+      s.wdef = def;
+      if (V3.DistanceSquared(o, camera.position) > 130 * 130) continue; // muy lejos: ni se ve
+      for (let i = 5; i + 2 < e.length && i < 35; i += 3) {
+        const dir = new V3(num(e[i]), num(e[i + 1]), num(e[i + 2]));
+        if (dir.lengthSquared() < 0.5) continue;
+        spawnProjectile(s, def, o.clone(), dir.normalize(), 0);
+      }
+      sfx(def.sound, Math.max(0.06, volAt(o)));
+    }
+  }
+  function onNetKill(d) {
+    const v = soldiers[num(d.v, -1) | 0], k = num(d.k, -1) >= 0 ? soldiers[d.k | 0] : null;
+    if (!v) return;
+    if (Array.isArray(d.sc)) d.sc.slice(0, 4).forEach((x, i) => { score[i] = num(x); });
+    const was = v.alive;
+    v.alive = false; v.hp = 0; if (was) v.deaths++;
+    if (k && k !== v && k.team !== v.team) k.kills++;
+    const how = typeof d.h === 'string' ? d.h : 'rifle';
+    confetti(chestOf(v), 1);
+    addFeed(k, v, how, !!d.hd);
+    if (v === P) {
+      P.deathT = 3; P.reloadT = 0; P.killer = k && k !== P ? k : null;
+      killerName = k && k !== P ? k.name : how === 'storm' ? 'la tormenta' : null;
+      P.waiting = mode === 'ffa' && !!tagOf(P);
+    } else { v.deadT = 1.2; if (v.marker) v.marker.setEnabled(false); }
+    if (k === P && v !== P) { sfx('kill'); showBanner(d.hd ? '¡TIRO A LA CABEZA! +1' : '¡ELIMINADO! +1'); }
+    updateHud(true);
+  }
+  function onBox(d) {
+    const bx = boxes[0], was = bx.active;
+    boxDrops = num(d.d) | 0; dropT = num(d.dt, BOX_GAP); bx.active = !!d.a;
+    if (bx.active) {
+      bx.pos.set(num(d.x), 0, num(d.z)); bx.mesh.setEnabled(true);
+      if (!was) { confetti(new V3(bx.pos.x, 1.5, bx.pos.z), 1.5); sfx('clink', 1); showBanner('📦 ¡CAJA SORPRESA EN EL CENTRO!'); }
+    } else { if (was) confetti(bx.mesh.position, 1.2); bx.mesh.setEnabled(false); }
+  }
+  function applyPk(e) {
+    if (!Array.isArray(e) || e.length < 7) return;
+    const id = num(e[0]) | 0, kind = PK_KINDS[clamp(num(e[1]) | 0, 0, PK_KINDS.length - 1)], pos = { x: num(e[2]), y: num(e[3]), z: num(e[4]) };
+    let i = pickups.findIndex((p) => p.id === id);
+    if (!e[5]) {
+      if (i < 0) return;
+      const p = pickups[i];
+      if (e[6]) { p.mesh.dispose(); p.ring.dispose(); pickups.splice(i, 1); return; }
+      p.active = false; p.mesh.setEnabled(false); p.ring.setEnabled(false);
+      return;
+    }
+    if (i < 0) { const p = spawnPickup(kind, pos, !!e[6]); p.id = id; return; }
+    const p = pickups[i];
+    placePickup(p, kind, pos); p.mesh.setEnabled(true);
+  }
+  function onRound(d) {
+    if (!Array.isArray(d.sp)) return;
+    Object.assign(RD, { n: num(d.n) | 0, lo: clamp(num(d.lo) | 0, 0, LOADOUTS.length - 1), wins: [0, 1, 2].map((i) => num(d.w && d.w[i])), phase: 'fight', t: num(d.tt, ROUND_TIME) });
+    soldiers.forEach((s, i) => {
+      const p = aV3(d.sp[i]);
+      if (s === P) {
+        P.weapons = startWeapons(); P.wi = 0; buildSlots();
+        respawn(P); P.pos.copyFrom(p); P.vel.setAll(0); P.yaw = Math.atan2(-p.x, -p.z); P.hp = P.maxHp; netLastHp = P.hp;
+        return;
+      }
+      Object.assign(s, { alive: true, hasState: true, deadT: 0, hp: 100 });
+      s.pos.copyFrom(p); s.tgt.copyFrom(p);
+      if (s.marker) s.marker.setEnabled(true);
+    });
+    killerName = null; showMsg('');
+    showBanner('🧊 RONDA ' + RD.n + ' · ' + LOADOUTS[RD.lo].name.toUpperCase()); sfx('swap');
+    updateHud(true);
+  }
+  function onRevive(d) {
+    const s = soldiers[num(d.o, -1) | 0], mate = soldiers[num(d.m, -1) | 0];
+    if (!s) return;
+    const p = aV3(d.p);
+    removeTag(s);
+    if (s === P) {
+      P.weapons = [{ def: PISTOL, ammo: PISTOL.mag }]; P.wi = 0; buildSlots();
+      respawn(P); P.revives = 0; P.hp = 50; P.spawnProt = 2; P.pos.copyFrom(p); P.vel.setAll(0); netLastHp = 50;
+      showBanner('🪂 ¡TU COMPAÑERO TE REVIVIÓ! 50 de vida'); showMsg(''); updateHud(true);
+    } else {
+      Object.assign(s, { alive: true, hasState: true, deadT: 0, hp: 50 });
+      s.pos.copyFrom(p); s.tgt.copyFrom(p);
+      if (mate === P) showBanner('🪂 ¡REVIVISTE A ' + s.name.toUpperCase() + '!');
+    }
+    confetti(new V3(p.x, p.y + 2, p.z), 1.2); sfx('win');
+    addNote(s, 'volvió cayendo del cielo 🪂');
+  }
+  function clientMsg(d) {
+    if (!d || typeof d !== 'object') return;
+    switch (d.t) {
+      case 'wl':
+        net.players = cleanPlayers(d.pl); if (d.pm) applyMode(d.pm);
+        if (d.sr) onSearchMsg(d.sr);
+        if (!net.stranger) { toast('👥 ¡Entraste al grupo! El líder elige el modo y empieza la partida.'); sfx('win'); }
+        refreshLobby(); renderFriends(); return;
+      case 'pl': net.players = cleanPlayers(d.pl); refreshLobby(); renderSearch(); return;
+      case 'pm': applyMode(d); return;
+      case 'sr': onSearchMsg(d); return;
+      case 'sx': if (SR && !SR.host) stopSearch(); return;
+      case 'ms': stopSearch(); onMatchStart(d); return;
+      case 'lb':
+        if (NM && !NM.host && !NM.ended && state !== 'menu' && state !== 'over') { NM.ended = true; toMenu(); toast(d.r === 'left' ? 'El líder salió y se terminó la partida.' : 'Se terminó la partida.'); }
+        return;
+      case 'bye': onLostHost(d.r === 'cancel' ? 'cancel' : d.r === 'done' ? 'done' : 'El líder cerró el grupo.'); return;
+      case 'pg': return;
+    }
+    if (!NM || NM.host || NM.ended || state === 'menu') return;
+    switch (d.t) {
+      case 's': applySnap(d); break;
+      case 'w': applyStorm(d.st); if (d.bx) onBox(d.bx); if (Array.isArray(d.sc)) d.sc.slice(0, 4).forEach((x, i) => { score[i] = num(x); }); if (Array.isArray(d.rd)) { RD.t = num(d.rd[0], RD.t); RD.phase = d.rd[1] === 'break' ? 'break' : 'fight'; } break;
+      case 'k': onNetKill(d); break;
+      case 'n': { const s = soldiers[num(d.o, -1) | 0]; if (s && s !== P) throwNade(s, aV3(d.v), !!d.m, aV3(d.p), true); break; }
+      case 'pu': applyPk(d.e); break;
+      case 'g': if (PK_KINDS.includes(d.k)) takePickup(P, { kind: d.k, pos: P.pos }); break;
+      case 'pw': if (POWERS[d.k]) givePower(P, d.k); break;
+      case 'bx': onBox(d); break;
+      case 'tg': { const s = soldiers[num(d.o, -1) | 0]; if (s && !tagOf(s)) { dropTag(s, aV3(d.p)); P.waiting = !P.alive && !!tagOf(P); } break; }
+      case 'ut': { const s = soldiers[num(d.o, -1) | 0]; if (s) { removeTag(s); P.waiting = !P.alive && !!tagOf(P); } break; }
+      case 'rv': onRevive(d); break;
+      case 'o': P.place = num(d.pl, 2) | 0; if (P.outT == null && !P.spect) P.outT = 2.6; break;
+      case 'rd': onRound(d); break;
+      case 're': onRoundEnd(d); break;
+      case 'gone': { const s = soldiers[num(d.o, -1) | 0]; if (s && s !== P) { if (s.label) { s.label.material.emissiveTexture.dispose(); s.label.material.dispose(); s.label.dispose(); s.label = null; } addNote(s, 'se fue de la partida (sigue un bot)'); } break; }
+      case 'end': showResult(d); break;
+    }
+  }
+  // Mueve a los soldaditos que maneja otro (en el host: los otros jugadores; en los clientes: todos menos tú)
+  function updatePuppets(dt) {
+    const k = 1 - Math.exp(-14 * dt), host = isHostNet();
+    for (const s of soldiers) {
+      if (!s.remote || !s.mesh) continue;
+      if (s.hasState) { s.pos.x += (s.tgt.x - s.pos.x) * k; s.pos.y += (s.tgt.y - s.pos.y) * k; s.pos.z += (s.tgt.z - s.pos.z) * k; }
+      if (s.yawT != null) s.yaw += angDiff(s.yaw, s.yawT) * k;
       if (s.deadT > 0) s.deadT -= dt;
-      const show = inGame && s.hasState && (s.alive || s.deadT > 0);
+      const show = s.hasState && (s.alive || s.deadT > 0) && state !== 'menu';
       s.mesh.setEnabled(show);
       if (show) {
         s.mesh.position.copyFrom(s.pos);
         s.mesh.rotation.set(s.alive ? 0 : -Math.PI / 2 * Math.min(1, (1.2 - s.deadT) / 0.3), s.yaw, 0);
         s.mesh.scaling.y = s.h / H;
-        setSoldierGun(s, PVP_GUNS[s.wi].id);
+        setSoldierGun(s, (s.wdef || PISTOL).id);
+      }
+      if (host && s.alive) {
+        s.spawnProt = Math.max(0, s.spawnProt - dt);
+        if (mode !== 'pvp' && gameTime - s.lastHurtT > 4 && s.hp < s.maxHp) s.hp = Math.min(s.maxHp, s.hp + 14 * dt);
       }
     }
-    if (inGame) {
-      if (P.alive && P.hp < pvpLastHp - 0.5) { dmgFlash = Math.min(1, dmgFlash + (pvpLastHp - P.hp) / 45); sfx('hurt'); }
-      pvpLastHp = P.hp;
-      if (net.host && net.inMatch && !net.ended) { // la vida vuelve sola después de 4 s sin recibir daño
-        for (const s of pvpSol.values()) if (s.alive && now - s.lastHurtT > 4 && s.hp < s.maxHp) s.hp = Math.min(s.maxHp, s.hp + 14 * dt);
-      }
+  }
+  // Te vas de una partida online (si eres el host, se termina para todos)
+  function leaveNetMatch() {
+    if (!NM) return;
+    if (NM.host) {
+      if (net.on) { hostBroadcast({ t: 'lb', r: NM.ended ? '' : 'left' }); kickStrangers('done'); }
+    } else {
+      if (!NM.ended) netSendHost({ t: 'qt' });
+      if (net.stranger) leaveRoom();
     }
-    // si alguien deja de responder por mucho rato, se lo da por ido
-    if (net.host) { for (const c of [...net.conns.values()]) if (now - c.lastRx > 10) hostDrop(c); }
-    else if (now - net.lastRx > 10) { netLeave('Se perdió la conexión con la sala. Revisa tu internet.'); return; }
-    net.sendT -= dt; net.pingT -= dt;
-    if (inGame && net.inMatch && net.sendT <= 0) {
-      net.sendT = 0.05; // 20 veces por segundo
-      const me = { p: [r2(P.pos.x), r2(P.pos.y), r2(P.pos.z)], y: r3(P.yaw), pi: r3(P.pitch), w: P.wi, c: P.crouch ? 1 : 0 };
+    NM.ended = true;
+  }
+  function overButtons() {
+    const again = $('again'), menu = $('toMenu');
+    if (NM && !NM.host && net.on && !net.stranger) { again.classList.add('hidden'); menu.textContent = 'Volver al grupo'; }
+    else { again.classList.remove('hidden'); again.textContent = net.stranger || (NM && !NM.host) ? 'Buscar otra partida' : 'Jugar otra vez'; menu.textContent = 'Menú'; }
+  }
+  function playAgain() { toMenu(); startSearch(); }
+
+  // Se llama en cada cuadro mientras estás conectado a un grupo
+  function netUpdate(dt) {
+    const now = netNow();
+    if (net.host) { for (const c of [...net.conns.values()]) if (now - c.lastRx > 12) hostDrop(c); }
+    else if (now - net.lastRx > 12) { onLostHost('Se perdió la conexión con el grupo. Revisa tu internet.'); return; }
+    net.sendT -= dt; net.pingT -= dt; net.worldT -= dt;
+    const live = !!NM && !NM.ended && state !== 'menu';
+    if (live && !net.host) {
+      if (P.alive && P.hp < netLastHp - 0.5) { dmgFlash = Math.min(1, dmgFlash + (netLastHp - P.hp) / 45); sfx('hurt'); }
+      netLastHp = P.hp;
+    }
+    if (live && net.sendT <= 0) {
       if (net.host) {
-        hostBroadcast({ t: 'snap', pl: [...pvpSol.values()].map((s) => (s === P
-          ? { s: P.slot, ...me, a: P.alive ? 1 : 0, hp: Math.ceil(P.hp), k: P.kills }
-          : { s: s.slot, p: [r2(s.tgt.x), r2(s.tgt.y), r2(s.tgt.z)], y: r3(s.yaw), pi: r3(s.pitch), w: s.wi, c: s.h < H ? 1 : 0, a: s.alive ? 1 : 0, hp: Math.ceil(s.hp), k: s.kills })) });
-      } else netSendHost({ t: 'st', ...me });
+        net.sendT = 1 / 12;
+        const a = [];
+        for (const s of soldiers) {
+          const p = s.remote ? s.tgt : s.pos;
+          a.push(Math.round(p.x * 20), Math.round(p.y * 20), Math.round(p.z * 20), Math.round(s.yaw * 100), Math.round(s.pitch * 100),
+            (s.alive ? 1 : 0) | (s.h < H ? 2 : 0) | (s.shieldT > 0 ? 4 : 0), Math.ceil(Math.max(0, s.hp)), gunIdx(s === P ? curDef() : s.wdef || PISTOL));
+        }
+        hostBroadcast({ t: 's', a, sh: shotQ.splice(0) });
+      } else {
+        net.sendT = 0.05;
+        netSendHost({ t: 'st', p: v3a(P.pos), y: r3(P.yaw), pi: r3(P.pitch), w: gunIdx(curDef()), c: P.crouch ? 1 : 0 });
+      }
       net.pingT = 1;
-    } else if (net.pingT <= 0) { net.pingT = 1; if (net.host) hostBroadcast({ t: 'ping' }); else netSendHost({ t: 'ping' }); }
+    } else if (net.pingT <= 0) { net.pingT = 1; if (net.host) hostBroadcast({ t: 'pg' }); else netSendHost({ t: 'pg' }); }
+    if (live && net.host && net.worldT <= 0) {
+      net.worldT = 1;
+      hostBroadcast({ t: 'w', st: storm.on ? stormArr() : null, bx: mode === 'teams' ? boxState() : null, sc: mode === 'teams' ? score.slice() : null, rd: mode === 'pvp' ? [r2(RD.t), RD.phase] : null });
+    }
   }
 
-  // Botones de la ventana online
-  $('onCreate').addEventListener('click', () => netCreate());
-  $('onJoin').addEventListener('click', () => netJoin($('onCode').value));
-  $('onCode').addEventListener('input', (e) => { e.target.value = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5); });
-  $('onCode').addEventListener('keydown', (e) => { if (e.key === 'Enter') netJoin(e.target.value); });
-  $('onGo').addEventListener('click', () => hostStart());
-  $('onCopy').addEventListener('click', async () => {
-    const link = roomLink();
-    try { await navigator.clipboard.writeText(link); onMsg('¡Link copiado! Pégalo en WhatsApp o donde quieras.'); }
-    catch (e) { $('onLink').focus(); $('onLink').select(); onMsg('Copia el link de arriba y pásaselo a tus amigos.'); }
+  // ------------------------------------------------------------------
+  // Lobby: tu grupo, el botón de INICIAR y los botones
+  // ------------------------------------------------------------------
+  function refreshLobby() {
+    const member = net.on && !net.host, party = net.on && !net.stranger ? net.players.filter((p) => p.party) : [];
+    const show = party.length > 1 || member;
+    $('partyBar').classList.toggle('hidden', !show);
+    if (show) {
+      $('pbList').innerHTML = party.map((p) => `<li title="${escName(p.n)}">${avHtml(p.a, p.c)}<span>${escName(p.n)}${p.s === net.slot ? ' (tú)' : ''}</span>${p.s === 0 ? '<i>👑</i>' : ''}</li>`).join('');
+      $('pbTitle').textContent = `👥 Tu grupo (${party.length}/${PARTY_MAX})`;
+    }
+    $('play').textContent = member && !net.stranger ? 'ESPERANDO AL LÍDER…' : 'INICIAR';
+    $('play').classList.toggle('waiting', member && !net.stranger);
+    paintFriendsBadge();
+  }
+
+  $('play').addEventListener('click', () => startSearch());
+  $('resume').addEventListener('click', () => { initAudio(); resume(); });
+  $('quit').addEventListener('click', toMenu);
+  $('again').addEventListener('click', playAgain);
+  $('toMenu').addEventListener('click', toMenu);
+  $('sCancel').addEventListener('click', () => { initAudio(); sfx('swap'); cancelSearch(); });
+  $('sNow').addEventListener('click', () => { initAudio(); if (SR && SR.host) beginMatch(); });
+  $('friendsBtn').addEventListener('click', (e) => { e.stopPropagation(); openFriends(); });
+  $('frDone').addEventListener('click', closeFriends);
+  $('friends').addEventListener('click', (e) => {
+    if (e.target === $('friends')) { closeFriends(); return; }
+    const b = e.target.closest('button'); if (!b) return;
+    const ds = b.dataset;
+    if (ds.acc) { sfx('win'); acceptReq(ds.acc); }
+    else if (ds.rej) { sfx('swap'); rejectReq(ds.rej); }
+    else if (ds.add) { sfx('swap'); sendFriendRequest(ds.add); }
+    else if (ds.inv) { sfx('swap'); inviteFriend(ds.inv); }
+    else if (ds.join) { sfx('swap'); closeFriends(); joinParty(ds.join); }
+    else if (ds.del) {
+      if (b.classList.contains('sure')) { sfx('swap'); removeFriend(ds.del); }
+      else { b.classList.add('sure'); b.textContent = '¿Borrar?'; setTimeout(() => { if (b.isConnected) { b.classList.remove('sure'); b.textContent = '✕'; } }, 3000); }
+    }
   });
-  if (!navigator.share) $('onShare').classList.add('hidden');
-  $('onShare').addEventListener('click', () => { navigator.share({ title: 'Plastic Army', text: '¡Juguemos Plastic Army! Sala ' + net.code, url: roomLink() }).catch(() => {}); });
-  $('onBack').addEventListener('click', () => { if (net.on) netLeave(); closeOnline(); onMsg(''); });
-  addEventListener('offline', () => {
-    if (net.on) netLeave(OFFLINE_TXT);
-    else if (!onUI.box.classList.contains('hidden')) onMsg(OFFLINE_TXT, true);
+  $('frSearch').addEventListener('click', () => { initAudio(); friendSearch(); });
+  $('frInput').addEventListener('input', (e) => { e.target.value = e.target.value.replace(/\D/g, '').slice(0, 10); });
+  $('frInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') friendSearch(); });
+  $('frLink').addEventListener('click', () => { initAudio(); sfx('swap'); copyInviteLink(); });
+  $('frCopy').addEventListener('click', async () => {
+    let ok = false;
+    try { await navigator.clipboard.writeText(account.id); ok = true; } catch (e) { /* sin portapapeles */ }
+    $('frCopy').textContent = ok ? '✔ Copiado' : account.id;
   });
-  addEventListener('online', () => { if (!net.on && onUI.msg.textContent === OFFLINE_TXT) onMsg(''); });
+  $('profFriends').addEventListener('click', () => { closeProfile(); openFriends(); });
+  $('pbInvite').addEventListener('click', () => openFriends());
+  $('pbLink').addEventListener('click', () => { initAudio(); sfx('swap'); copyInviteLink(); });
+  $('pbLeave').addEventListener('click', () => { initAudio(); sfx('swap'); leaveRoom(); toast('Saliste del grupo.'); });
+  addEventListener('offline', () => { if (SR && SR.host && !net.on) return; if (net.on && state === 'menu') { leaveRoom(); toast('📡 Te quedaste sin internet.'); } });
+  addEventListener('online', () => { if (account && !FR.peer) startPresence(); });
+
+  // Link de un grupo (…?sala=CODIGO): entra directo al grupo de tu amigo
+  {
+    const q = new URLSearchParams(location.search), sala = q.get('sala');
+    if (sala) {
+      const code = sala.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5);
+      const go = () => setTimeout(() => joinParty(code), 600);
+      if (account) go(); else afterAccount = go; // primero la cuenta
+      q.delete('sala');
+      try { history.replaceState(null, '', location.pathname + (q.toString() ? '?' + q : '')); } catch (e) { /* nada */ }
+    }
+  }
+  if (account) startPresence();
+  refreshLobby();
 
   // ------------------------------------------------------------------
   // Bucle principal
   // ------------------------------------------------------------------
   colliders = MAPS.jardin.colliders;
-  buildWorld();
+  withSeed('jardin', buildWorld);
   MAPS.jardin.meshes = statics.slice(); statics.length = 0;
   MAPS.jardin.grid = colGrid = buildColGrid(MAPS.jardin.colliders);
   buildProjMasters();
@@ -3920,16 +4736,18 @@
   let framesDrawn = 0;
   engine.runRenderLoop(() => {
     const dt = Math.min(engine.getDeltaTime() / 1000, 0.05);
-    if (state === 'playing') {
+    if (simLive()) { // (online la partida sigue aunque estés en pausa)
       gameTime += dt;
       updatePlayer(dt);
-      for (const b of bots) updateBot(b, dt);
+      if (!isClient()) for (const b of bots) updateBot(b, dt);
+      if (NM) updatePuppets(dt);
       updateProjectiles(dt);
       updateGrenades(dt);
       if (mode === 'teams') updateBoxes(dt); else if (mode === 'ffa') { updatePickups(dt); updateTags(dt); updateStorm(dt); }
+      if (mode === 'pvp') updateRounds(dt);
       updateShields(dt);
-    } else if (state === 'over' || (mode === 'pvp' && state === 'paused')) {
-      if (mode === 'pvp' && state === 'paused' && !P.alive) updatePlayer(dt); // online la partida no se frena: igual vuelves
+    } else if (state === 'over') {
+      if (NM) updatePuppets(dt);
       updateProjectiles(dt); updateGrenades(dt);
     }
     if (net.on) netUpdate(dt);
@@ -3952,5 +4770,5 @@
   // Para pruebas automáticas
   window.__pa = { get dbg() { return { mouseDown, touchMode, locked, nextShot: P.nextShot, gameTime, reloadT: P.reloadT, alive: P.alive }; }, scene, P, get bots() { return bots; }, score, get state() { return state; }, startMatch, firePlayer, playerNade, findRoute, walkable, givePower, playerItem,
     simulate(sec) { for (let t = 0; t < sec && state === 'playing'; t += 1 / 30) { gameTime += 1 / 30; for (const b of bots) updateBot(b, 1 / 30); updateProjectiles(1 / 30); updateGrenades(1 / 30); if (mode === 'teams') updateBoxes(1 / 30); else { updatePickups(1 / 30); updateTags(1 / 30); updateStorm(1 / 30); } updateShields(1 / 30); } }, get boxes() { return boxes; }, get boxDrops() { return boxDrops; },
-    setMap, MAPS, camera, photo(p, t, fov) { photoCam = p ? { p: new V3(...p), t: new V3(...t), fov } : null; }, get pickups() { return pickups; }, get mode() { return mode; }, cfg, get soldiers() { return soldiers; }, storm, get tags() { return tags; }, net, pvpSol, segWorld, freeSpot, V3, get curMap() { return curMap.id; } };
+    setMap, MAPS, camera, photo(p, t, fov) { photoCam = p ? { p: new V3(...p), t: new V3(...t), fov } : null; }, get pickups() { return pickups; }, get mode() { return mode; }, cfg, get soldiers() { return soldiers; }, storm, get tags() { return tags; }, net, get NM() { return NM; }, RD, FR, kill, damage, joinParty, roundEnd, get SR() { return SR; }, startSearch, segWorld, freeSpot, V3, get curMap() { return curMap.id; } };
 })();

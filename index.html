@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
   <title>Plastic Army</title>
-  <meta name="description" content="Plastic Army: soldaditos de juguete. Por equipos en el Jardín, Batalla campal o PvP online 1 vs 1 vs 1 con amigos. Prototipo jugable.">
+  <meta name="description" content="Plastic Army: soldaditos de juguete. Por equipos en el Jardín, Batalla campal o PvP por rondas, online con amigos o contra bots. Prototipo jugable.">
   <meta name="theme-color" content="#3a86ff">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -100,6 +100,10 @@
 
   <!-- Botón de configuración (tuerca) -->
   <button id="gear" aria-label="Configuración" title="Configuración">⚙</button>
+  <!-- Botón de amigos (personita con +), a la izquierda de la tuerca -->
+  <button id="friendsBtn" aria-label="Amigos" title="Amigos"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="7.2" r="4.2" fill="currentColor"/><path d="M1.2 21.5c0-4.6 3.5-7.9 7.8-7.9s7.8 3.3 7.8 7.9z" fill="currentColor"/><path d="M19.4 6.5v8M15.4 10.5h8" stroke="currentColor" stroke-width="2.8" stroke-linecap="round"/></svg><b id="frBadge" class="hidden">0</b></button>
+  <!-- Avisos (solicitudes de amistad, invitaciones…) -->
+  <div id="toasts"></div>
 
   <!-- Barra para reacomodar los botones táctiles -->
   <div id="layoutBar" class="hidden">
@@ -125,10 +129,16 @@
         <div class="mpCards">
           <button class="modeCard" data-mode="teams"><img src="img/modo-equipos.jpg" alt=""><span>Por equipos<small>Jardín · 4 equipos de 8</small></span></button>
           <button class="modeCard" data-mode="ffa"><img id="ffaImg" src="img/mapa-plaza.jpg" alt=""><span>Batalla campal<small id="ffaSub">Todos contra todos</small></span></button>
-          <button class="modeCard" data-mode="pvp"><img src="img/modo-pvp.jpg" alt=""><span>PvP online<small>1 vs 1 vs 1 · con amigos</small></span></button>
+          <button class="modeCard" data-mode="pvp"><img src="img/modo-pvp.jpg" alt=""><span>PvP por rondas<small id="pvpSub">1 vs 1 vs 1 · por rondas</small></span></button>
         </div>
       </div>
       <button id="play" class="start">INICIAR</button>
+      <!-- Tu grupo de amigos (aparece cuando alguien entra) -->
+      <div id="partyBar" class="hidden">
+        <div id="pbTitle">👥 Tu grupo</div>
+        <ul id="pbList"></ul>
+        <div class="pbBtns"><button id="pbInvite" class="onBtn mini">➕ Invitar</button><button id="pbLink" class="onBtn mini">🔗 Link</button><button id="pbLeave" class="onBtn mini gray">Salir</button></div>
+      </div>
     </section>
     <section id="tabTienda" class="tabpage blue hidden"><div class="na">No disponible</div></section>
     <section id="tabMisiones" class="tabpage blue hidden"><div class="na">No disponible</div></section>
@@ -152,28 +162,50 @@
     </div>
   </div>
 
-  <!-- PvP online: crear una sala o entrar con un código -->
-  <div id="online" class="overlay hidden">
+  <!-- PvP por rondas: 1 vs 1 vs 1 o 2 vs 2 -->
+  <div id="pvpPick" class="overlay hidden">
     <div class="panel">
-      <h2>PvP online</h2>
-      <p class="sub">1 contra 1 contra 1 en la zona de cubos. Cada uno con <b>rifle</b> y <b>escopeta</b>. Gana el primero en llegar a <b>10</b> eliminaciones. Necesitas internet.</p>
-      <div id="onStart">
-        <div class="onMe">Juegas como <span class="av" id="onAv">🧸</span><b id="onMeName">Soldadito</b></div>
-        <button id="onCreate" class="cta">Crear sala</button>
-        <div class="onOr">o entra a la sala de un amigo</div>
-        <div class="onRow"><input id="onCode" class="code" placeholder="CÓDIGO" maxlength="5" autocomplete="off" autocapitalize="characters" spellcheck="false"><button id="onJoin" class="onBtn">Unirse</button></div>
+      <h2>PvP por rondas</h2>
+      <p class="sub">En la zona de cubos. Si te eliminan, esperas mirando hasta que termine la ronda. Gana la ronda el último en pie (si se acaba el tiempo, el que tenga más vida). En cada ronda cambian las armas de todos. ¡El primero en ganar 4 rondas gana!</p>
+      <div class="squad" id="pvpKinds">
+        <button data-pvp="3">1 vs 1 vs 1<small>Cada uno por su cuenta</small></button>
+        <button data-pvp="2v2">2 vs 2<small>Con un compañero (tu amigo o un bot)</small></button>
       </div>
-      <div id="onRoom" class="hidden">
-        <div class="label">Código de la sala</div>
-        <div id="onCodeBig">-----</div>
-        <input id="onLink" readonly>
-        <div class="onRow"><button id="onCopy" class="onBtn">📋 Copiar link</button><button id="onShare" class="onBtn">📤 Compartir</button></div>
-        <ul id="onPlayers"></ul>
-        <p id="onWait" class="help"></p>
-        <button id="onGo" class="cta">EMPEZAR</button>
-      </div>
-      <p id="onMsg"></p>
-      <button id="onBack" class="small">Salir</button>
+      <p class="help">Si no aparecen jugadores, los lugares vacíos los ocupan bots.</p>
+      <button id="pvpBack" class="small">Volver</button>
+    </div>
+  </div>
+
+  <!-- Buscando partida: temporizador; a los 15 s empieza igual con bots -->
+  <div id="search" class="overlay hidden">
+    <div class="panel">
+      <h2>Buscando partida…</h2>
+      <div id="sMode" class="sub"></div>
+      <div id="sTime">0:00</div>
+      <div class="sBar"><i id="sFill"></i></div>
+      <p id="sInfo" class="help"></p>
+      <ul id="sPlayers"></ul>
+      <p id="sNote" class="help"></p>
+      <button id="sNow" class="small">▶ Empezar ya con bots</button>
+      <button id="sCancel" class="small">Cancelar</button>
+    </div>
+  </div>
+
+  <!-- Amigos: buscar por ID, solicitudes, lista e invitaciones -->
+  <div id="friends" class="overlay hidden">
+    <div class="panel">
+      <h2>👥 Amigos</h2>
+      <div class="frMe">Tu ID: <b id="frMyId">0000000000</b> <button id="frCopy" class="onBtn mini">📋 Copiar</button></div>
+      <div class="onRow"><input id="frInput" placeholder="ID de tu amigo" inputmode="numeric" maxlength="10" autocomplete="off" spellcheck="false"><button id="frSearch" class="onBtn">🔍 Buscar</button></div>
+      <div id="frResult"></div>
+      <p id="frMsg"></p>
+      <div id="frReqsBox" class="hidden"><div class="label">Solicitudes de amistad</div><ul id="frReqs" class="frList"></ul></div>
+      <div class="label">Tus amigos (<span id="frCount">0</span>)</div>
+      <ul id="frList" class="frList"></ul>
+      <p id="frSent" class="help"></p>
+      <button id="frLink" class="small">🔗 Invitar con un link</button>
+      <p class="help">Para encontrarse, los dos tienen que tener el juego abierto. Invita a tus amigos a tu grupo y jueguen juntos cualquiera de los 3 modos. No hay chat: solo se ve el nombre y el avatar.</p>
+      <button id="frDone" class="cta">Listo</button>
     </div>
   </div>
 
@@ -213,7 +245,8 @@
       <div class="profStats" id="profStats"></div>
       <div class="group">
         <div class="label">👥 Amigos</div>
-        <p class="help">Muy pronto vas a poder agregar amigos con su ID. Pásale tu ID a tus amigos para que te encuentren.</p>
+        <p class="help">Pásale tu ID a tus amigos para que te encuentren, o búscalos con el suyo.</p>
+        <button id="profFriends" class="onBtn mini">Ver mis amigos</button>
       </div>
       <button id="profEdit" class="small">✏️ Cambiar nombre, avatar o color</button>
       <button id="profDone" class="cta">Listo</button>
@@ -296,7 +329,8 @@
         <p class="help pc-only">WASD moverse · Ratón apuntar · Clic o E disparar · Clic derecho mirilla · 1/2/3 o rueda cambiar arma · R recargar · G canica · F usar caja (escudo o mega granada) · Espacio saltar · Shift correr · C agacharse · Esc pausa</p>
         <p class="help touch-only">Joystick izquierdo: moverte · Joystick derecho: apuntar. ¡Disparas solo cuando la mira toca a un enemigo!</p>
         <p class="help">4 equipos de 8: <b class="blue">AZUL</b> (el tuyo), <b class="red">ROJO</b>, <b class="green">VERDE</b> y <b class="yellow">AMARILLO</b>. 3 veces por partida aparece una caja sorpresa en la mesa del centro. El primer equipo en llegar a <b>50</b> eliminaciones gana. ¡Cuidado con caerte al pasto!</p>
-        <p class="help"><b>PvP online</b> (1 vs 1 vs 1): creas una sala y les pasas el código o el link a 1 o 2 amigos. Todos con rifle y escopeta en la zona de cubos; gana el primero en llegar a 10 eliminaciones. Necesitas internet.</p>
+        <p class="help"><b>PvP por rondas</b> (1 vs 1 vs 1 o 2 vs 2) en la zona de cubos: si te eliminan esperas a que termine la ronda; en cada ronda cambian las armas. Gana el primero en ganar 4 rondas.</p>
+        <p class="help"><b>Online:</b> al apretar INICIAR se busca partida con otros jugadores. A los 15 segundos empieza igual y los lugares vacíos los ocupan bots. Con el botón de la personita (arriba a la derecha) agregas amigos por su ID y los invitas a tu grupo. Sin internet juegas contra bots.</p>
         <p class="help"><b>Batalla campal</b> (50 jugadores, Solo o Dúos): empiezas con la pistolita en un lugar al azar y agarras armas y canicas del piso con solo pasar por encima. La tormenta violeta se va cerrando y afuera pierdes vida; el mapa chico de abajo a la izquierda te muestra la zona segura. En Dúos, si te eliminan y tu compañero pasa por tu chapita, vuelves cayendo del cielo con 50 de vida (una vez). Gana el último en pie.</p>
       </div>
       <button id="install" class="small hidden">Instalar el juego</button>
