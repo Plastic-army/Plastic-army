@@ -480,3 +480,6 @@ body.account-open #chapitas, body.settings-open #chapitas { display: none; }
   .vestPanel { top: auto; left: max(14px, env(safe-area-inset-left)); right: max(14px, env(safe-area-inset-right)); width: auto; height: 46%; }
   .vestTurn { bottom: calc(46% + 24px); }
 }
+
+/* Joystick en los menús: el cuadrito amarillo muestra dónde estás */
+.pad-focus { outline: 4px solid #ffd23f !important; outline-offset: 3px; box-shadow: 0 0 0 7px rgba(58,134,255,.55) !important; }
