@@ -350,7 +350,7 @@
           <button data-fire="auto">Automático<small>Dispara solo al apuntar a un enemigo</small></button>
           <button data-fire="manual">Manual<small>Aparece un botón 🎯 para disparar</small></button>
         </div>
-        <p class="help pc-only">En la compu disparas con el clic del ratón o con la tecla E (también mientras te movés).</p>
+        <p class="help pc-only" id="fireHelp">En la compu disparas con el clic del ratón o con la tecla E (también mientras te movés).</p>
       </div>
       <div class="group">
         <div class="label">Botones de la pantalla</div>
@@ -359,9 +359,21 @@
           <button id="resetLayout">↺ Restablecer<small>Volver a como estaban</small></button>
         </div>
       </div>
+      <div class="group pc-only">
+        <div class="label">Teclas de la compu</div>
+        <div class="choices">
+          <button id="keyToggle">⌨ Cambiar teclas<small>Elegí tus teclas y botones del ratón</small></button>
+          <button id="keyReset">↺ Restablecer<small>Volver a las de fábrica</small></button>
+        </div>
+        <div id="keyBox" class="hidden">
+          <p class="help">Tocá un casillero y apretá la tecla o el botón del ratón que quieras. Cada acción tiene 2 lugares. Se guarda en este aparato.</p>
+          <div id="keyList"></div>
+          <p class="help" id="keyNote"></p>
+        </div>
+      </div>
       <div class="group">
         <div class="label">Cómo se juega</div>
-        <p class="help pc-only">WASD moverse · Ratón apuntar · Clic o E disparar · Clic derecho mirilla · 1/2/3 o rueda cambiar arma · R recargar · G canica · F usar caja (escudo o mega granada) · Espacio saltar · Shift correr · C agacharse · Esc pausa</p>
+        <p class="help pc-only" id="pcHelp">WASD moverse · Ratón apuntar · Clic o E disparar · Clic derecho mirilla · 1/2/3 o rueda cambiar arma · R recargar · G canica · F usar caja (escudo o mega granada) · Espacio saltar · Shift correr · C agacharse · Esc pausa</p>
         <p class="help touch-only">Joystick izquierdo: moverte · Joystick derecho: apuntar. ¡Disparas solo cuando la mira toca a un enemigo!</p>
         <p class="help">4 equipos de 8: <b class="blue">AZUL</b> (el tuyo), <b class="red">ROJO</b>, <b class="green">VERDE</b> y <b class="yellow">AMARILLO</b>. 3 veces por partida aparece una caja sorpresa en la mesa del centro. El primer equipo en llegar a <b>50</b> eliminaciones gana. ¡Cuidado con caerte al pasto!</p>
         <p class="help"><b>PvP por rondas</b> (1 vs 1 vs 1 o 2 vs 2) en la zona de cubos: si te eliminan esperas a que termine la ronda; en cada ronda cambian las armas. Gana el primero en ganar 4 rondas.</p>
