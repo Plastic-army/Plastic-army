@@ -1306,58 +1306,179 @@
   // ------------------------------------------------------------------
   // Soldadito moldeado: base, botas, piernas dando un paso, cinturón con cartucheras, mochila con manta enrollada,
   // cantimplora, cara con nariz, casco con ala y brazos sosteniendo el arma. El arma va aparte, con sus propios colores.
-  function makeSoldierMesh(name, hex) {
+  // Con un traje (skin) cada parte toma el color del traje y se le suman sus adornos (gorro, barba, bufanda...).
+  // La base donde está parado siempre es del color de tu equipo, así se sabe de qué lado está.
+  function makeSoldierMesh(name, hex, skinId) {
+    const skin = SKINS[skinId] || null;
     const parts = [];
     const MB = BABYLON.MeshBuilder;
-    const add = (m, x, y, z, rx = 0, ry = 0, rz = 0) => { m.position.set(x, y, z); m.rotation.set(rx, ry, rz); parts.push(m); return m; };
+    let role = 'body';
+    const add = (m, x, y, z, rx = 0, ry = 0, rz = 0) => { m.position.set(x, y, z); m.rotation.set(rx, ry, rz); m.paRole = role; parts.push(m); return m; };
     const B = (w, h, d) => MB.CreateBox('p', { width: w, height: h, depth: d }, scene);
     const C = (dt, db, h, t = 14) => MB.CreateCylinder('p', { diameterTop: dt, diameterBottom: db, height: h, tessellation: t }, scene);
     const S = (d, seg = 10) => MB.CreateSphere('p', { diameter: d, segments: seg }, scene);
+    const T = (d, th, t = 18) => MB.CreateTorus('p', { diameter: d, thickness: th, tessellation: t }, scene);
     const limb = (a, b, r) => { // cápsula de a hasta b (brazos y piernas redonditos)
       const dir = b.subtract(a), len = dir.length(); dir.normalize();
       const m = MB.CreateCapsule('p', { radius: r, height: len + r * 2, tessellation: 10, subdivisions: 1, capSubdivisions: 4 }, scene);
       m.position = a.add(b).scale(0.5);
       const axis = V3.Cross(V3.Up(), dir), ang = Math.acos(clamp(V3.Dot(V3.Up(), dir), -1, 1));
       if (axis.length() > 1e-6) m.rotationQuaternion = BABYLON.Quaternion.RotationAxis(axis.normalize(), ang);
-      parts.push(m); return m;
+      m.paRole = role; parts.push(m); return m;
     };
     // base con borde
+    role = 'base';
     add(C(0.92, 0.96, 0.06, 28), 0, 0.03, 0); add(C(0.84, 0.9, 0.03, 28), 0, 0.075, 0);
     // botas (pie izquierdo adelante)
+    role = 'boots';
     add(B(0.19, 0.13, 0.32), -0.13, 0.15, 0.1); add(B(0.19, 0.13, 0.32), 0.13, 0.15, -0.06);
     // piernas
+    role = 'legs';
     limb(new V3(-0.13, 0.22, 0.05), new V3(-0.12, 0.88, -0.01), 0.1);
     limb(new V3(0.13, 0.22, -0.07), new V3(0.12, 0.88, 0.0), 0.1);
     // cadera, torso que se ensancha hacia el pecho y cinturón
+    role = 'body';
     add(C(0.46, 0.44, 0.2, 12), 0, 0.92, 0).scaling.z = 0.72;
     add(C(0.58, 0.46, 0.5, 12), 0, 1.25, 0).scaling.z = 0.66;
+    role = 'belt';
     add(C(0.5, 0.5, 0.07, 16), 0, 1.0, 0).scaling.z = 0.74;
     add(B(0.1, 0.1, 0.06), -0.13, 1.0, 0.18); add(B(0.1, 0.1, 0.06), 0.13, 1.0, 0.18); // cartucheras
+    role = 'body';
     add(B(0.13, 0.12, 0.07), -0.12, 1.3, 0.18); add(B(0.13, 0.12, 0.07), 0.12, 1.3, 0.18); // bolsillos del pecho
     // mochila, manta enrollada y cantimplora
+    role = 'pack';
     add(B(0.36, 0.4, 0.16), 0, 1.22, -0.24); add(B(0.3, 0.12, 0.06), 0, 1.12, -0.33);
     add(C(0.13, 0.13, 0.44, 12), 0, 1.47, -0.22, 0, 0, Math.PI / 2);
     add(C(0.13, 0.13, 0.17, 12), 0.27, 0.97, -0.06);
     // cuello, cabeza, nariz y orejas
+    role = 'face';
     add(C(0.16, 0.18, 0.12, 12), 0, 1.53, 0);
     add(S(0.3, 12), 0, 1.66, 0.01).scaling.y = 1.1;
-    add(S(0.06, 6), 0, 1.64, 0.15); add(S(0.06, 6), -0.15, 1.66, 0); add(S(0.06, 6), 0.15, 1.66, 0);
-    // casco (media esfera) con ala y correa
-    const helm = add(MB.CreateSphere('p', { diameter: 0.42, segments: 12, slice: 0.5 }, scene), 0, 1.71, 0); helm.scaling.y = 0.82;
-    add(C(0.5, 0.5, 0.025, 24), 0, 1.71, 0.01);
-    add(B(0.28, 0.025, 0.025), 0, 1.55, 0.06, 0.4);
+    if (!(skin && skin.noNose)) add(S(0.06, 6), 0, 1.64, 0.15);
+    add(S(0.06, 6), -0.15, 1.66, 0); add(S(0.06, 6), 0.15, 1.66, 0);
+    // casco (media esfera) con ala y correa (los trajes con gorro no lo llevan)
+    if (!(skin && skin.noHelmet)) {
+      role = 'helmet';
+      const helm = add(MB.CreateSphere('p', { diameter: 0.42, segments: 12, slice: 0.5 }, scene), 0, 1.71, 0); helm.scaling.y = 0.82;
+      add(C(0.5, 0.5, 0.025, 24), 0, 1.71, 0.01);
+      add(B(0.28, 0.025, 0.025), 0, 1.55, 0.06, 0.4);
+    }
     // brazos sosteniendo el arma
+    role = 'arms';
     limb(new V3(0.31, 1.42, 0.0), new V3(0.24, 1.2, 0.14), 0.075);
     limb(new V3(0.24, 1.2, 0.14), new V3(0.12, 1.3, 0.32), 0.07);
     limb(new V3(-0.31, 1.42, 0.0), new V3(-0.2, 1.28, 0.28), 0.075);
     limb(new V3(-0.2, 1.28, 0.28), new V3(0.06, 1.33, 0.55), 0.07);
+    role = 'hands';
     add(S(0.11, 8), 0.12, 1.29, 0.33); add(S(0.11, 8), 0.06, 1.33, 0.56); // manos
+    role = 'arms';
     add(S(0.17, 8), 0.31, 1.44, 0).scaling.y = 0.7; add(S(0.17, 8), -0.31, 1.44, 0).scaling.y = 0.7; // hombros
-    const m = BABYLON.Mesh.MergeMeshes(parts, true, true);
-    m.name = name; m.material = plastic(hex);
+    let m;
+    if (!skin) { // soldadito clásico: todo de un color, una sola pieza
+      m = BABYLON.Mesh.MergeMeshes(parts, true, true);
+      m.material = plastic(hex);
+    } else {
+      // adornos del traje: cada uno con su color
+      skin.extras({ add: (col, mesh, x, y, z, rx, ry, rz) => { role = '#' + col; return add(mesh, x, y, z, rx, ry, rz); }, B, C, S, T, limb: (col, a, b, r) => { role = '#' + col; return limb(a, b, r); } });
+      // juntamos las piezas del mismo color y después todo en una pieza con varios colores
+      const groups = new Map();
+      for (const p of parts) {
+        const r = p.paRole, col = r === 'base' ? hex : '#' + (r[0] === '#' ? r.slice(1) : skin.colors[r] || skin.colors.body);
+        if (!groups.has(col)) groups.set(col, []);
+        groups.get(col).push(p);
+      }
+      const cols = [...groups.keys()];
+      const merged = cols.map((col) => { const g = BABYLON.Mesh.MergeMeshes(groups.get(col), true, true); g.material = plastic(col); return g; });
+      m = BABYLON.Mesh.MergeMeshes(merged, true, true, undefined, false, true);
+      const key = skin.id + '|' + cols.join(',');
+      if (!skinMats[key]) { const mm = new BABYLON.MultiMaterial('skin_' + skin.id, scene); mm.subMaterials = cols.map((c) => plastic(c)); skinMats[key] = mm; }
+      const made = m.material; m.material = skinMats[key]; if (made && made !== skinMats[key]) made.dispose();
+    }
+    m.name = name;
     m.receiveShadows = true; addCaster(m);
     return m;
   }
+  const skinMats = {};
+  // Cambia el traje de un soldadito ya armado (le pasa sus cosas: arma, nombre, marquita)
+  function reskin(s, hex, skinId) {
+    const old = s.mesh;
+    const nm = makeSoldierMesh(old ? old.name : 's', hex, skinId);
+    s.meshKey = (skinId || '') + '|' + hex;
+    if (old) {
+      nm.position.copyFrom(old.position);
+      if (old.rotationQuaternion) nm.rotationQuaternion = old.rotationQuaternion.clone(); else nm.rotation.copyFrom(old.rotation);
+      nm.scaling.copyFrom(old.scaling);
+      for (const c of old.getChildren()) c.parent = nm;
+      nm.setEnabled(old.isEnabled());
+      removeCaster(old); old.dispose();
+    }
+    s.mesh = nm;
+  }
+  // ------------------------------------------------------------------
+  // Trajes (skins) de la Temporada 1: Navidad. Cada uno pinta las partes del soldadito y le agrega adornos.
+  // Partes: boots, legs, body, belt, pack, face (cabeza y cuello), helmet, arms, hands.
+  // ------------------------------------------------------------------
+  const PIEL = 'f6c9a0';
+  const SKINS = {
+    jengibre: {
+      id: 'jengibre', name: 'Soldadito de Jengibre', icon: '🍪', desc: 'Hecho de galletita, con glaseado blanco y botones de caramelo.', noHelmet: true, noNose: true,
+      colors: { body: 'b8743c', belt: 'fdfdfd', pack: '8a5226', hands: 'b8743c', face: 'b8743c', boots: 'fdfdfd' },
+      extras({ add, S, T }) {
+        add('fdfdfd', S(0.05, 6), -0.055, 1.71, 0.14); add('fdfdfd', S(0.05, 6), 0.055, 1.71, 0.14); // ojitos de glaseado
+        for (let i = -2; i <= 2; i++) add('fdfdfd', S(0.035, 5), i * 0.035, 1.6 + [0, 0.01, 0.035][Math.abs(i)], 0.15 - Math.abs(i) * 0.01); // sonrisa
+        add('fdfdfd', T(0.33, 0.025), 0, 1.79, 0, 0.15); // glaseado en la cabeza
+        add('ef233c', S(0.065, 6), 0, 1.4, 0.2); add('2fb344', S(0.065, 6), 0, 1.25, 0.21); add('ef233c', S(0.065, 6), 0, 1.11, 0.2); // botones de caramelo
+        add('fdfdfd', T(0.2, 0.025), 0.31, 1.44, 0, 0, 0, Math.PI / 2); add('fdfdfd', T(0.2, 0.025), -0.31, 1.44, 0, 0, 0, Math.PI / 2); // glaseado en los hombros
+      }
+    },
+    duende: {
+      id: 'duende', name: 'Duende Comando', icon: '🧝', desc: 'Verde y rojo, con gorro de cascabel y orejas puntiagudas.', noHelmet: true,
+      colors: { body: '2fb344', legs: 'ef233c', belt: '6b3e1e', pack: '6b3e1e', face: PIEL, hands: PIEL, boots: 'ef233c', arms: '2fb344' },
+      extras({ add, C, S, T }) {
+        add('2fb344', C(0.02, 0.36, 0.5, 16), 0, 1.98, -0.06, -0.35); // gorro
+        add('ef233c', T(0.36, 0.06), 0, 1.76, 0); // borde rojo
+        add('ffd23f', S(0.1, 8), 0, 2.2, -0.15); // cascabel
+        add(PIEL, C(0, 0.09, 0.18, 8), -0.2, 1.7, -0.01, 0, 0, Math.PI / 2 + 0.35); add(PIEL, C(0, 0.09, 0.18, 8), 0.2, 1.7, -0.01, 0, 0, -Math.PI / 2 - 0.35); // orejas
+        add('ffd23f', C(0.1, 0.1, 0.075, 12), 0, 1.0, 0.18, Math.PI / 2); // hebilla dorada
+        add('ef233c', T(0.22, 0.05), 0, 1.53, 0); // cuello rojo
+      }
+    },
+    nieve: {
+      id: 'nieve', name: 'Muñeco de Nieve Táctico', icon: '⛄', desc: 'Blanco como la nieve, bufanda roja, nariz de zanahoria y casco de balde.', noHelmet: true, noNose: true,
+      colors: { body: 'f4f6fa', legs: 'f4f6fa', boots: '3a3f47', belt: '3a3f47', pack: '5f6b7a', face: 'f4f6fa', hands: '3a3f47', arms: 'f4f6fa' },
+      extras({ add, B, C, S, T }) {
+        add('6c7a89', C(0.34, 0.4, 0.28, 18), 0, 1.86, 0, -0.12); add('8d99ae', T(0.4, 0.03), 0, 1.74, 0.01, -0.12); // balde
+        add('fb8500', C(0, 0.07, 0.2, 10), 0, 1.65, 0.24, Math.PI / 2); // nariz de zanahoria
+        add('1b1b1b', S(0.05, 6), -0.06, 1.72, 0.13); add('1b1b1b', S(0.05, 6), 0.06, 1.72, 0.13); // ojos de carbón
+        add('ef233c', T(0.27, 0.08), 0, 1.53, 0); add('ef233c', B(0.09, 0.26, 0.04), 0.1, 1.38, 0.17, 0, 0, 0.15); // bufanda
+        add('1b1b1b', S(0.06, 6), 0, 1.25, 0.21); add('1b1b1b', S(0.06, 6), 0, 1.12, 0.2); // botones de carbón
+      }
+    },
+    cascanueces: {
+      id: 'cascanueces', name: 'Cascanueces', icon: '🥁', desc: 'Uniforme rojo y dorado, sombrero alto y bigote blanco.', noHelmet: true,
+      colors: { body: 'd62828', legs: '1d3557', boots: '1b1b1b', belt: 'f2c14e', pack: '1d3557', face: PIEL, hands: 'fdfdfd', arms: 'd62828' },
+      extras({ add, B, C, S, T }) {
+        add('1b1b1b', C(0.32, 0.34, 0.44, 18), 0, 1.97, 0); // sombrero alto
+        add('f2c14e', T(0.34, 0.04), 0, 1.8, 0); add('f2c14e', S(0.09, 8), 0, 2.21, 0.06); // cinta y pompón dorado
+        add('fdfdfd', B(0.2, 0.05, 0.06), 0, 1.6, 0.15); add('fdfdfd', B(0.14, 0.09, 0.08), 0, 1.53, 0.12); // bigote y barba
+        add('f2c14e', C(0.2, 0.2, 0.05, 14), 0.32, 1.52, 0); add('f2c14e', C(0.2, 0.2, 0.05, 14), -0.32, 1.52, 0); // charreteras
+        add('f2c14e', S(0.05, 6), 0, 1.38, 0.2); add('f2c14e', S(0.05, 6), 0, 1.26, 0.21); add('f2c14e', S(0.05, 6), 0, 1.14, 0.2); // botones dorados
+      }
+    },
+    papanoel: {
+      id: 'papanoel', name: 'Papá Noel', icon: '🎅', desc: 'La skin final del pase: traje rojo, barba blanca y bolsa de regalos.', noHelmet: true,
+      colors: { body: 'e63946', legs: 'e63946', boots: '1b1b1b', belt: '1b1b1b', pack: '8d5524', face: PIEL, hands: '1b1b1b', arms: 'e63946' },
+      extras({ add, B, C, S, T }) {
+        add('e63946', C(0.04, 0.37, 0.44, 16), 0, 1.93, -0.07, -0.5); add('fdfdfd', T(0.36, 0.07), 0, 1.77, 0); add('fdfdfd', S(0.11, 8), 0, 2.09, -0.27); // gorro con pompón
+        const beard = add('fdfdfd', S(0.3, 10), 0, 1.56, 0.08); beard.scaling.set(1, 1.15, 0.75); // barba
+        add('fdfdfd', B(0.18, 0.05, 0.05), 0, 1.62, 0.15); // bigote
+        add('f2c14e', B(0.12, 0.1, 0.04), 0, 1.0, 0.2); // hebilla dorada
+        add('fdfdfd', T(0.48, 0.07), 0, 0.84, 0); // piel blanca abajo del saco
+        add('fdfdfd', T(0.13, 0.04), 0.12, 1.3, 0.3, Math.PI / 2 - 0.4); add('fdfdfd', T(0.13, 0.04), 0.03, 1.33, 0.5, Math.PI / 2 - 0.4); // puños blancos
+        add('8d5524', S(0.42, 10), 0, 1.3, -0.33); add('ffd23f', S(0.1, 6), 0.05, 1.52, -0.32); // bolsa de regalos
+      }
+    }
+  };
   // El arma que lleva cada soldadito (copia liviana del modelo de la mano, con sus colores)
   const gunMasters = {};
   function setSoldierGun(s, id) {
@@ -3096,7 +3217,7 @@
   // Amigos del grupo en el lobby: cada uno es un soldadito de su color, parado al lado del tuyo con su nombre arriba
   const lobbyMates = new Map(); // casillero del grupo -> { mesh, label, key }
   const MATE_SPOTS = [[1.75, 0.35, -0.25], [-1.75, 0.35, 0.25], [3.4, 0.9, -0.45]]; // [x, atrás, giro]: el primero que se une va a tu derecha
-  let lobbyCamD = 4.6, myLobbyLabel = null, myLobbyKey = '';
+  let lobbyCamD = 4.6, myLobbyLabel = null, myLobbyKey = '', lobbySide = 0, lobbyUp = 0, lobbyYaw = LOBBY_YAW;
   function dropMate(slot) {
     const m = lobbyMates.get(slot); if (!m) return;
     m.label.material.emissiveTexture.dispose(); m.label.material.dispose();
@@ -3108,12 +3229,12 @@
     for (const slot of [...lobbyMates.keys()]) if (!party.some((p) => p.s === slot)) dropMate(slot);
     const st = LOBBY_STAGE;
     party.forEach((p, i) => {
-      const key = p.n + '|' + p.c + '|' + (p.s === 0 ? 1 : 0);
+      const key = p.n + '|' + p.c + '|' + (p.s === 0 ? 1 : 0) + '|' + (p.sk || '');
       let m = lobbyMates.get(p.s);
       if (m && m.key !== key) { dropMate(p.s); m = null; }
       const [dx, dz, ry] = MATE_SPOTS[i];
       if (!m) {
-        const mesh = makeSoldierMesh('amigo', ACC_COLORS[colIdx(p.c)]);
+        const mesh = makeSoldierMesh('amigo', ACC_COLORS[colIdx(p.c)], p.sk);
         const label = nameLabel((p.s === 0 ? '👑 ' : '') + p.n); label.parent = mesh; label.position.y = 2.15;
         m = { mesh, label, key }; lobbyMates.set(p.s, m);
         confetti(new V3(st.x + dx, st.y + 1.2, st.z + dz), 1); sfx('win');
@@ -3156,13 +3277,20 @@
       const want = nm === 0 ? 4.6 : nm === 1 ? 6.2 : 8;
       lobbyCamD += (want - lobbyCamD) * Math.min(1, 4 * dt);
       camera.rotationQuaternion = null; camera.fov = 0.8;
-      camera.position.set(st.x, st.y + 1.15 + (lobbyCamD - 4.6) * 0.08, st.z - lobbyCamD);
-      camera.setTarget(new V3(st.x, st.y + 0.95, st.z));
+      // en el Vestuario la cámara se corre para que tu soldadito quede a la izquierda (los trajes están a la derecha)
+      // (con el celular parado, los trajes van abajo y el soldadito sube)
+      const vest = ui.menu.dataset.tab === 'vestuario', wide = innerWidth > innerHeight;
+      lobbySide += ((vest && wide ? 1.05 : 0) - lobbySide) * Math.min(1, 6 * dt);
+      lobbyUp += ((vest && !wide ? 1.1 : 0) - lobbyUp) * Math.min(1, 6 * dt);
+      camera.position.set(st.x + lobbySide, st.y + 1.15 + (lobbyCamD - 4.6) * 0.08 - lobbyUp, st.z - lobbyCamD - lobbyUp * 1.5);
+      camera.setTarget(new V3(st.x + lobbySide, st.y + 0.95 - lobbyUp, st.z));
       vms.forEach((v) => v.setEnabled(false));
+      ensureMyMesh();
       if (P.mesh) {
         P.mesh.setEnabled(true);
         P.mesh.position.set(st.x, st.y, st.z);
-        P.mesh.rotationQuaternion = null; P.mesh.rotation.set(0, LOBBY_YAW, 0); P.mesh.scaling.y = 1;
+        lobbyYaw += (LOBBY_YAW + (vest ? vestYaw - 0.35 : 0) - lobbyYaw) * Math.min(1, 8 * dt);
+        P.mesh.rotationQuaternion = null; P.mesh.rotation.set(0, lobbyYaw, 0); P.mesh.scaling.y = 1;
         setSoldierGun(P, WEAPONS[0].id);
       }
       return;
@@ -3188,6 +3316,7 @@
     camera.position.set(ex, ey, ez);
     camera.rotation.set(P.pitch, P.yaw, P.alive || thirdPerson() ? 0 : 0.5);
     const def0 = curDef();
+    if (thirdPerson()) ensureMyMesh();
     if (P.mesh) {
       P.mesh.setEnabled(thirdPerson() && (P.alive || P.deathT > 1.4));
       setSoldierGun(P, def0.id);
@@ -3226,19 +3355,21 @@
   markSel($('classChoices'), 'class', chosenClass); markSel($('diffChoices'), 'diff', chosenDiff);
   choose($('classChoices'), 'class', (v) => { chosenClass = cfg.cls = v; saveCfg(); });
   choose($('diffChoices'), 'diff', (v) => { chosenDiff = cfg.diff = v; saveCfg(); });
-  // Pestañas del lobby: Inicio, Tienda, Misiones
-  const TAB_IDS = { inicio: 'tabInicio', tienda: 'tabTienda', misiones: 'tabMisiones' };
+  // Pestañas del lobby: Inicio, Pase, Vestuario, Tienda, Misiones
+  const TAB_IDS = { inicio: 'tabInicio', pase: 'tabPase', vestuario: 'tabVest', tienda: 'tabTienda', misiones: 'tabMisiones' };
   function showTab(name) {
     ui.menu.dataset.tab = name;
     [...$('tabs').children].forEach((b) => b.classList.toggle('sel', b.dataset.tab === name));
     for (const k in TAB_IDS) $(TAB_IDS[k]).classList.toggle('hidden', k !== name);
+    if (name === 'pase') renderPass();
+    if (name === 'vestuario') renderVest(); else { vestPreview = null; vestYaw = 0; }
   }
   $('tabs').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) { initAudio(); sfx('swap'); showTab(b.dataset.tab); } });
 
   // Arranca una partida. Sin nadie más es contra bots; si eres el host de una partida online,
   // los lugares de los otros jugadores se les quitan a bots y después se les avisa a todos.
   const myHex = () => (mode === 'teams' && state !== 'menu' ? TEAM_HEX[P.team] : mode === 'pvp' ? PVP_COLORS[P.team] : '#5aa2ff');
-  function paintMyColor() { if (P.mesh) P.mesh.material = plastic(myHex()); }
+  function paintMyColor() { ensureMyMesh(); }
   function startWeapons() {
     if (mode === 'ffa') return [{ def: PISTOL, ammo: PISTOL.mag }];
     if (mode === 'pvp') return LOADOUTS[RD.lo].guns.map((id) => { const def = gunDef(id); return { def, ammo: def.mag }; });
@@ -3360,6 +3491,10 @@
     $('overTitle').textContent = title; $('overTitle').style.color = color;
     $('overStats').innerHTML = stats;
     accAddGame(won, P.kills);
+    const xp = matchXp(won, P.kills), pr = passAddXp(xp);
+    stats += `<br><span class="xpLine">⭐ +${xp} XP del pase · Nivel <b>${pr.after}</b>${pr.after > pr.before ? ' · ¡Subiste de nivel!' : ''}</span>`;
+    $('overStats').innerHTML = stats;
+    if (pr.got.length) setTimeout(() => rewardsToast(pr.got), 600);
     overButtons();
     ui.over.classList.remove('hidden'); ui.touch.classList.add('hidden'); ui.pause.classList.add('hidden');
     sfx(won ? 'win' : 'lose');
@@ -3423,6 +3558,8 @@
   // ------------------------------------------------------------------
   const ACC_KEY = 'plasticArmy.account.v1';
   const AVATARS = ['🧸', '🦖', '🚀', '🤖', '🐸', '🦊', '🐼', '⭐'];
+  const BASE_AV = AVATARS.length; // estos 8 son de todos; los que siguen se ganan en el Pase de Navidad
+  AVATARS.push('🍪', '🎄', '🔔', '🧝', '❄️', '⛄', '🎁', '🥁', '🦌', '🎅');
   const ACC_COLORS = ['#3a86ff', '#ef233c', '#2fb344', '#ffbe0b', '#9b5de5', '#ff6fb5', '#00bbf9', '#fb8500'];
   // Filtro de nombres (para todas las edades). Se compara sin tildes, sin letras repetidas y pasando 4→a, 3→e, 0→o, etc.
   const BAD_PARTS = ['pelotud', 'bolud', 'forro', 'conchetu', 'concha', 'verga', 'mierda', 'trolo', 'garch', 'chupala', 'chupame', 'pajer', 'pendej', 'gilipol', 'cabron', 'marica',
@@ -3463,11 +3600,13 @@
   function saveAccount() { try { localStorage.setItem(ACC_KEY, JSON.stringify(account)); } catch (e) { /* sin guardado */ } }
   const accUI = { box: $('account'), name: $('accName'), msg: $('accMsg'), avs: $('accAvs'), cols: $('accCols'), big: $('accBig') };
   let accDraft = { av: 0, col: 0 }, accEditing = false, afterAccount = null;
-  accUI.avs.innerHTML = AVATARS.map((a, i) => `<button data-i="${i}" aria-label="Avatar ${i + 1}">${a}</button>`).join('');
+  function renderAvPick() { // solo los avatares que tienes (los de Navidad aparecen cuando los ganas en el pase)
+    accUI.avs.innerHTML = AVATARS.map((a, i) => (avOwned(i) ? `<button data-i="${i}" aria-label="Avatar ${i + 1}">${a}</button>` : '')).join('');
+  }
   accUI.cols.innerHTML = ACC_COLORS.map((c, i) => `<button data-i="${i}" style="background:${c}" aria-label="Color ${i + 1}"></button>`).join('');
   function paintAccDraft() {
     accUI.big.textContent = AVATARS[accDraft.av]; accUI.big.style.background = ACC_COLORS[accDraft.col];
-    [...accUI.avs.children].forEach((b, i) => { b.classList.toggle('sel', i === accDraft.av); b.style.borderColor = i === accDraft.av ? ACC_COLORS[accDraft.col] : ''; });
+    [...accUI.avs.children].forEach((b) => { const on = +b.dataset.i === accDraft.av; b.classList.toggle('sel', on); b.style.borderColor = on ? ACC_COLORS[accDraft.col] : ''; });
     [...accUI.cols.children].forEach((b, i) => b.classList.toggle('sel', i === accDraft.col));
   }
   function randomName() {
@@ -3476,7 +3615,8 @@
   }
   function openAccount(edit) {
     accEditing = !!edit && !!account;
-    accDraft = accEditing ? { av: account.av, col: account.col } : { av: (Math.random() * AVATARS.length) | 0, col: (Math.random() * ACC_COLORS.length) | 0 };
+    accDraft = accEditing ? { av: account.av, col: account.col } : { av: (Math.random() * BASE_AV) | 0, col: (Math.random() * ACC_COLORS.length) | 0 };
+    renderAvPick();
     accUI.name.value = accEditing ? account.name : (cfg.name && !nameProblem(cfg.name) && cfg.name !== 'Soldadito' ? cfg.name : '');
     accUI.msg.textContent = '';
     $('accGo').textContent = accEditing ? 'GUARDAR' : 'JUGAR COMO INVITADO';
@@ -3539,6 +3679,169 @@
     account.stats.games++; if (won) account.stats.wins++; account.stats.kills += Math.max(0, +kills | 0);
     saveAccount();
   }
+  // ------------------------------------------------------------------
+  // Chapitas, Vestuario y Pase de temporada. Una sola moneda: las chapitas. Todo se guarda en este aparato,
+  // igual que la cuenta de invitado.
+  // El pase tiene 50 niveles en 5 partes de 10, y cada parte termina con un traje. Es uno solo, mezclado:
+  // algunos premios son gratis para todos y otros son del pase comprado (si lo compras, te llevas también
+  // los que ya pasaste). Gratis se juntan 300 chapitas; con el pase, 1100 en total (y el pase cuesta 1000).
+  // ------------------------------------------------------------------
+  const INV_KEY = 'plasticArmy.inv.v1';
+  const SEASON = { id: 'navidad1', name: 'Temporada 1: Navidad', price: 1000, xpLevel: 400, levels: 50 };
+  const PASS = (() => {
+    const skins = ['jengibre', 'duende', 'nieve', 'cascanueces', 'papanoel'], L = [null];
+    for (let part = 0; part < 5; part++) {
+      for (let pos = 1; pos <= 10; pos++) {
+        if (pos === 10) L.push({ k: 'skin', id: skins[part], paid: part > 0 }); // el primero (Jengibre) es gratis
+        else if (pos === 5) L.push({ k: 'av', i: BASE_AV + part * 2, paid: false });
+        else if (pos === 8) L.push({ k: 'av', i: BASE_AV + part * 2 + 1, paid: true });
+        else if (pos === 2 || pos === 6 || pos === 9) L.push({ k: 'ch', n: 20, paid: false }); // 3 x 20 x 5 = 300 gratis
+        else L.push({ k: 'ch', n: 40, paid: true }); // 4 x 40 x 5 = 800 más con el pase
+      }
+    }
+    return L; // PASS[nivel]
+  })();
+  const SKIN_LEVEL = {}; PASS.forEach((r, l) => { if (r && r.k === 'skin') SKIN_LEVEL[r.id] = l; });
+  let inv = (() => {
+    const d = { ch: 0, skins: [], avs: [], skin: '', pass: { s: SEASON.id, xp: 0, prem: false, got: 0, gotP: 0 } };
+    try {
+      const v = JSON.parse(localStorage.getItem(INV_KEY) || 'null');
+      if (v && typeof v === 'object') {
+        d.ch = Math.max(0, +v.ch | 0);
+        d.skins = Array.isArray(v.skins) ? v.skins.filter((k) => SKINS[k]) : [];
+        d.avs = Array.isArray(v.avs) ? v.avs.map((i) => +i | 0).filter((i) => i >= BASE_AV && i < AVATARS.length) : [];
+        d.skin = SKINS[v.skin] && d.skins.includes(v.skin) ? v.skin : '';
+        const ps = v.pass;
+        if (ps && ps.s === SEASON.id) d.pass = { s: SEASON.id, xp: Math.max(0, +ps.xp | 0), prem: !!ps.prem, got: clamp(+ps.got | 0, 0, 50), gotP: clamp(+ps.gotP | 0, 0, 50) };
+      }
+    } catch (e) { /* sin guardado */ }
+    return d;
+  })();
+  function saveInv() { try { localStorage.setItem(INV_KEY, JSON.stringify(inv)); } catch (e) { /* sin guardado */ } }
+  function avOwned(i) { return i < BASE_AV || inv.avs.includes(i); }
+  const skinOwned = (id) => !id || inv.skins.includes(id);
+  const passLevel = () => Math.min(SEASON.levels, 1 + Math.floor(inv.pass.xp / SEASON.xpLevel));
+  const capSvg = '<svg class="cap" viewBox="0 0 24 24" aria-hidden="true"><path fill="#c9a227" d="M12 1l1.6 1.9 2.4-.8.6 2.4 2.5.4-.4 2.5 2.2 1.2-1.2 2.2 1.2 2.2-2.2 1.2.4 2.5-2.5.4-.6 2.4-2.4-.8L12 23l-1.6-1.9-2.4.8-.6-2.4-2.5-.4.4-2.5-2.2-1.2 1.2-2.2-1.2-2.2 2.2-1.2-.4-2.5 2.5-.4.6-2.4 2.4.8z"/><circle cx="12" cy="12" r="6.6" fill="#ffd23f"/><circle cx="12" cy="12" r="4.4" fill="none" stroke="#e0a800" stroke-width="1.2"/></svg>';
+  function rewardInfo(r) {
+    if (r.k === 'ch') return { icon: capSvg, big: r.n, name: r.n + ' chapitas' };
+    if (r.k === 'av') return { icon: AVATARS[r.i], big: '', name: 'Avatar ' + AVATARS[r.i] };
+    const sk = SKINS[r.id]; return { icon: sk.icon, big: '', name: 'Traje: ' + sk.name };
+  }
+  function giveReward(r) {
+    if (r.k === 'ch') inv.ch += r.n;
+    else if (r.k === 'av') { if (!inv.avs.includes(r.i)) inv.avs.push(r.i); }
+    else if (!inv.skins.includes(r.id)) inv.skins.push(r.id);
+  }
+  // Entrega los premios de los niveles a los que llegaste (los del pase comprado, solo si lo tienes)
+  function grantPass() {
+    const lvl = passLevel(), out = [];
+    for (let l = inv.pass.got + 1; l <= lvl; l++) if (!PASS[l].paid) { giveReward(PASS[l]); out.push(PASS[l]); }
+    inv.pass.got = Math.max(inv.pass.got, lvl);
+    if (inv.pass.prem) {
+      for (let l = inv.pass.gotP + 1; l <= lvl; l++) if (PASS[l].paid) { giveReward(PASS[l]); out.push(PASS[l]); }
+      inv.pass.gotP = Math.max(inv.pass.gotP, lvl);
+    }
+    return out;
+  }
+  function rewardsToast(list) {
+    if (!list.length) return;
+    const ch = list.filter((r) => r.k === 'ch').reduce((a, r) => a + r.n, 0), other = list.filter((r) => r.k !== 'ch').map((r) => rewardInfo(r).name);
+    toast('🎁 Ganaste: ' + [ch ? '<b>' + ch + '</b> chapitas' : '', ...other.map((n) => '<b>' + n + '</b>')].filter(Boolean).join(', '));
+  }
+  // Experiencia por partida: 100 por jugar, 20 por cada eliminación y 150 más si ganas
+  const matchXp = (won, kills) => 100 + 20 * Math.min(30, Math.max(0, kills | 0)) + (won ? 150 : 0);
+  function passAddXp(n) {
+    const before = passLevel();
+    inv.pass.xp += n;
+    const got = grantPass(); saveInv(); paintChapitas();
+    return { before, after: passLevel(), got };
+  }
+  function buyPass() {
+    if (inv.pass.prem) return;
+    if (inv.ch < SEASON.price) { sfx('swap'); toast('Te faltan <b>' + (SEASON.price - inv.ch) + '</b> chapitas para comprar el pase'); return; }
+    inv.ch -= SEASON.price; inv.pass.prem = true;
+    const got = grantPass(); saveInv();
+    sfx('win'); toast('🎄 ¡Compraste el <b>Pase de Navidad</b>! Ya puedes ganar todos los premios.');
+    rewardsToast(got); paintChapitas(); renderPass(); renderVest();
+  }
+  function paintChapitas() { $('chapN').textContent = inv.ch.toLocaleString('es'); }
+
+  // --- Pestaña Pase ---
+  let passFocus = true; // la primera vez que abres el pase, se mueve hasta tu nivel
+  function renderPass() {
+    const lvl = passLevel(), max = lvl >= SEASON.levels, prem = inv.pass.prem;
+    $('passLvl').textContent = lvl;
+    const into = inv.pass.xp - (lvl - 1) * SEASON.xpLevel;
+    $('passXpFill').style.width = (max ? 100 : Math.min(100, into / SEASON.xpLevel * 100)) + '%';
+    $('passXpTxt').textContent = max ? '¡Nivel máximo!' : into + ' / ' + SEASON.xpLevel + ' XP';
+    const buy = $('passBuy');
+    buy.classList.toggle('owned', prem);
+    buy.innerHTML = prem ? '✔ Pase comprado' : 'COMPRAR PASE<span>' + capSvg + ' ' + SEASON.price.toLocaleString('es') + '</span>';
+    let html = '';
+    for (let part = 0; part < 5; part++) {
+      const top = PASS[part * 10 + 10], sk = SKINS[top.id];
+      html += `<div class="passPart"><div class="ppHead">Parte ${part + 1} <small>Niveles ${part * 10 + 1}-${part * 10 + 10}</small></div>`;
+      html += `<button class="ppSkin${top.paid ? ' paid' : ''}" data-skin="${sk.id}"><span class="ppIcon">${sk.icon}</span><span class="ppName">${sk.name}<small>Nivel ${part * 10 + 10} · ${top.paid ? 'Pase' : 'Gratis'} · 👁 Ver</small></span></button><div class="ppGrid">`;
+      for (let l = part * 10 + 1; l <= part * 10 + 10; l++) {
+        const r = PASS[l], info = rewardInfo(r), reached = l <= lvl, have = reached && (!r.paid || prem);
+        const cls = ['cell', r.paid ? 'paid' : 'free', have ? 'have' : reached ? 'locked' : 'later', l === lvl ? 'cur' : ''].join(' ');
+        html += `<div class="${cls}" title="${info.name}"${r.k === 'skin' ? ` data-skin="${r.id}"` : ''}><span class="lv">${l}</span><span class="ic">${info.icon}</span>${info.big ? `<span class="amt">${info.big}</span>` : ''}<span class="tag">${have ? '✔' : r.paid ? (prem ? 'Pase' : '🔒 Pase') : 'Gratis'}</span></div>`;
+      }
+      html += '</div></div>';
+    }
+    $('passTrack').innerHTML = html;
+    if (passFocus) { passFocus = false; const cur = $('passTrack').querySelector('.cur'); if (cur) $('passTrack').scrollLeft = Math.max(0, cur.closest('.passPart').offsetLeft - 12); }
+  }
+  $('passBuy').addEventListener('click', () => { initAudio(); buyPass(); });
+  $('passTrack').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-skin]'); if (!b) return;
+    initAudio(); sfx('swap'); vestPreview = b.dataset.skin; showTab('vestuario');
+  });
+  // Botones solo para probar (sacarlos cuando se puedan conseguir chapitas de verdad)
+  $('tstCh').addEventListener('click', () => { initAudio(); sfx('clink'); inv.ch += 1000; saveInv(); paintChapitas(); renderPass(); });
+  $('tstLvl').addEventListener('click', () => {
+    initAudio(); if (passLevel() >= SEASON.levels) return;
+    const r = passAddXp(SEASON.xpLevel * passLevel() - inv.pass.xp);
+    sfx('win'); toast('⭐ ¡Subiste al nivel <b>' + r.after + '</b> del pase!'); rewardsToast(r.got); renderPass();
+  });
+
+  // --- Pestaña Vestuario: tu soldadito a la izquierda y los trajes a la derecha ---
+  let vestPreview = null, vestYaw = 0;
+  const VEST_ORDER = ['', 'jengibre', 'duende', 'nieve', 'cascanueces', 'papanoel'];
+  function renderVest() {
+    const sel = vestPreview != null ? vestPreview : inv.skin;
+    $('vestList').innerHTML = VEST_ORDER.map((id) => {
+      const sk = SKINS[id], own = skinOwned(id), on = inv.skin === id;
+      const sub = on ? '✔ Puesto' : own ? 'Toca para ponértelo' : '🔒 Nivel ' + SKIN_LEVEL[id] + ' del pase' + (PASS[SKIN_LEVEL[id]].paid ? ' (comprado)' : '');
+      return `<button class="vestCard${id === sel ? ' sel' : ''}${own ? '' : ' lock'}${on ? ' on' : ''}" data-id="${id}"><span class="vIcon">${sk ? sk.icon : '🪖'}</span><span class="vName">${sk ? sk.name : 'Soldadito clásico'}<small>${sub}</small></span></button>`;
+    }).join('');
+    const sk = SKINS[sel], own = skinOwned(sel);
+    $('vestDesc').textContent = sk ? sk.desc : 'El de siempre: todo del color de tu equipo.';
+    const btn = $('vestWear');
+    btn.disabled = !own || inv.skin === sel;
+    btn.textContent = inv.skin === sel ? '✔ Lo tienes puesto' : own ? 'PONÉRMELO' : '🔒 Se gana en el pase';
+  }
+  $('vestList').addEventListener('click', (e) => {
+    const b = e.target.closest('.vestCard'); if (!b) return;
+    initAudio(); sfx('swap');
+    const id = b.dataset.id;
+    vestPreview = id;
+    if (skinOwned(id) && inv.skin !== id) { inv.skin = id; saveInv(); } // si lo tienes, te lo pone de una
+    renderVest();
+  });
+  $('vestWear').addEventListener('click', () => { const id = vestPreview != null ? vestPreview : inv.skin; if (skinOwned(id)) { inv.skin = id; saveInv(); sfx('kill'); renderVest(); } });
+  $('vestL').addEventListener('click', () => { vestYaw -= Math.PI / 4; sfx('swap'); });
+  $('vestR').addEventListener('click', () => { vestYaw += Math.PI / 4; sfx('swap'); });
+  // Tu soldadito: arma su modelo de nuevo solo si cambió el traje o el color
+  function ensureMyMesh() {
+    let sk = state === 'menu' && ui.menu.dataset.tab === 'vestuario' && vestPreview != null ? vestPreview : inv.skin;
+    if (!SKINS[sk]) sk = '';
+    const hex = myHex(), key = sk + '|' + hex;
+    if (P.meshKey !== key) reskin(P, hex, sk);
+  }
+  paintChapitas();
+  if (grantPass().length) saveInv();
+
   // Sin cuenta, lo primero después de la pantalla de carga es crearla (obligatorio)
   if (account) { paintMe(); if (!cfg.name || cfg.name !== account.name) { cfg.name = account.name; saveCfg(); } }
   else openAccount(false);
@@ -3711,7 +4014,7 @@
     return o;
   }
   const hasNet = () => navigator.onLine !== false;
-  const myInfo = () => ({ n: account ? account.name : 'Soldadito', a: account ? account.av : 0, c: account ? account.col : 0, id: account ? account.id : '', cls: chosenClass });
+  const myInfo = () => ({ n: account ? account.name : 'Soldadito', a: account ? account.av : 0, c: account ? account.col : 0, id: account ? account.id : '', cls: chosenClass, sk: inv.skin });
   function hostBroadcast(msg, except) {
     for (const [slot, c] of net.conns) if (slot !== except && c.open) { try { c.send(msg); } catch (e) { /* se fue */ } }
   }
@@ -4068,7 +4371,7 @@
     c.on('error', () => hostDrop(c));
     setTimeout(() => { if (c.slot == null && !c.done) { try { c.close(); } catch (e) { /* nada */ } } }, 15000);
   }
-  const cleanPlayers = (pl) => (Array.isArray(pl) ? pl.slice(0, 12) : []).filter((p) => p && Number.isInteger(p.s)).map((p) => ({ s: p.s, n: cleanName(p.n), a: avIdx(p.a), c: colIdx(p.c), id: pidOk(p.id), party: !!p.party, cls: CLASSES[p.cls] ? p.cls : 'fusilero' }));
+  const cleanPlayers = (pl) => (Array.isArray(pl) ? pl.slice(0, 12) : []).filter((p) => p && Number.isInteger(p.s)).map((p) => ({ s: p.s, n: cleanName(p.n), a: avIdx(p.a), c: colIdx(p.c), id: pidOk(p.id), party: !!p.party, cls: CLASSES[p.cls] ? p.cls : 'fusilero', sk: SKINS[p.sk] ? p.sk : '' }));
   function hostMsg(c, d) {
     if (!d || typeof d !== 'object' || !net.on || !net.host) return;
     if (d.t === 'hello') {
@@ -4283,7 +4586,8 @@
       humansIn.set(team, (humansIn.get(team) || 0) + 1);
       bots.splice(bots.indexOf(b), 1);
       const cls = mode !== 'pvp' && CLASSES[h.cls] ? CLASSES[h.cls] : CLASSES.fusilero;
-      Object.assign(b, { isBot: false, remote: true, hs: h.s, name: h.n, av: h.a, tgt: b.pos.clone(), hasState: false, deadT: 0, maxHp: cls.hp, hp: cls.hp, lastSt: 0, yawT: null, item: null });
+      Object.assign(b, { isBot: false, remote: true, hs: h.s, name: h.n, av: h.a, tgt: b.pos.clone(), hasState: false, deadT: 0, maxHp: cls.hp, hp: cls.hp, lastSt: 0, yawT: null, item: null, skin: h.sk || '' });
+      if (b.skin) reskin(b, hexOf(b), b.skin);
       b.label = nameLabel(h.n); b.label.parent = b.mesh; b.label.position.y = 2.3;
     }
   }
@@ -4300,7 +4604,7 @@
   function netBox() { if (isHostNet()) hostBroadcast({ t: 'bx', ...boxState() }); }
   function netPk(p) { if (isHostNet() && p) hostBroadcast({ t: 'pu', e: pkArr(p) }); }
   function hostSendStart() {
-    const ro = soldiers.map((s) => [s.team, s === P ? myInfo().n : s.name, hexOf(s), s === P || s.remote ? 1 : 0, gunIdx(s === P ? curDef() : s.wdef || PISTOL)]);
+    const ro = soldiers.map((s) => [s.team, s === P ? myInfo().n : s.name, hexOf(s), s === P || s.remote ? 1 : 0, gunIdx(s === P ? curDef() : s.wdef || PISTOL), s === P ? inv.skin : s.skin || '']);
     const base = { t: 'ms', mode, map: curMap.id, duo: duo ? 1 : 0, pk: pvpKind, ro, st: stormArr(), bx: boxState(), pks: pickups.map(pkArr), rd: mode === 'pvp' ? roundMsg() : null };
     for (const s of soldiers) if (s.remote) netTo(s, { ...base, me: s.nid, sp: v3a(s.pos) });
   }
@@ -4472,7 +4776,8 @@
       const hex = /^#[0-9a-f]{6}$/i.test(e && e[2]) ? e[2] : '#5aa2ff';
       const s = makeSoldier(team, false, name);
       Object.assign(s, { remote: true, nid: i, hex, tgt: new V3(), hasState: false, deadT: 0, yawT: null, wdef: gunAt(e && e[4]), human: !!(e && e[3]) });
-      s.mesh = makeSoldierMesh('n' + i, hex); s.mesh.setEnabled(false);
+      s.skin = SKINS[e && e[5]] ? e[5] : '';
+      s.mesh = makeSoldierMesh('n' + i, hex, s.skin); s.mesh.setEnabled(false);
       if (marks && team === P.team) addMarker(s);
       if (s.human) { s.label = nameLabel(name); s.label.parent = s.mesh; s.label.position.y = 2.3; }
       return s;

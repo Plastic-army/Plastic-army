@@ -119,6 +119,8 @@
       <div class="logo">PLASTIC <span>ARMY</span></div>
       <nav id="tabs">
         <button data-tab="inicio" class="sel">Inicio</button>
+        <button data-tab="pase">Pase</button>
+        <button data-tab="vestuario">Vestuario</button>
         <button data-tab="tienda">Tienda</button>
         <button data-tab="misiones">Misiones</button>
       </nav>
@@ -132,6 +134,31 @@
       <div id="partyBar" class="hidden">
         <div id="pbTitle">👥 Grupo</div>
         <div class="pbBtns"><button id="pbInvite" class="onBtn mini">➕ Invitar</button><button id="pbLink" class="onBtn mini">🔗 Link</button><button id="pbLeave" class="onBtn mini gray">Salir</button></div>
+      </div>
+    </section>
+    <!-- Chapitas: la única moneda del juego -->
+    <div id="chapitas" title="Chapitas"><svg class="cap" viewBox="0 0 24 24" aria-hidden="true"><path fill="#c9a227" d="M12 1l1.6 1.9 2.4-.8.6 2.4 2.5.4-.4 2.5 2.2 1.2-1.2 2.2 1.2 2.2-2.2 1.2.4 2.5-2.5.4-.6 2.4-2.4-.8L12 23l-1.6-1.9-2.4.8-.6-2.4-2.5-.4.4-2.5-2.2-1.2 1.2-2.2-1.2-2.2 2.2-1.2-.4-2.5 2.5-.4.6-2.4 2.4.8z"/><circle cx="12" cy="12" r="6.6" fill="#ffd23f"/><circle cx="12" cy="12" r="4.4" fill="none" stroke="#e0a800" stroke-width="1.2"/></svg><b id="chapN">0</b></div>
+    <!-- Pase de temporada: Navidad, 50 niveles en 5 partes -->
+    <section id="tabPase" class="tabpage hidden">
+      <div class="passHead">
+        <div class="passTitle"><small>Temporada 1</small><b>❄️ NAVIDAD ❄️</b></div>
+        <div class="passLvlBox"><div class="passLvl"><small>Nivel</small><b id="passLvl">1</b></div><div class="xpWrap"><div class="xpBar"><i id="passXpFill"></i></div><small id="passXpTxt">0 / 400 XP</small></div></div>
+        <button id="passBuy">COMPRAR PASE</button>
+      </div>
+      <div id="passTrack"></div>
+      <div class="passFoot">
+        <span>⭐ Ganas XP en cada partida: más si eliminas y ganas. Los premios <b>Gratis</b> son para todos; los de <b>Pase</b> se desbloquean al comprarlo (también los niveles que ya pasaste).</span>
+        <span class="passTest">🧪 Prueba: <button id="tstCh">+1000 chapitas</button><button id="tstLvl">+1 nivel</button></span>
+      </div>
+    </section>
+    <!-- Vestuario: tu soldadito y los trajes que tienes -->
+    <section id="tabVest" class="tabpage hidden">
+      <div class="vestTurn"><button id="vestL" aria-label="Girar">⟲</button><button id="vestR" aria-label="Girar">⟳</button></div>
+      <div class="vestPanel">
+        <h3>Trajes</h3>
+        <div id="vestList"></div>
+        <p id="vestDesc"></p>
+        <button id="vestWear" class="start">PONÉRMELO</button>
       </div>
     </section>
     <section id="tabTienda" class="tabpage blue hidden"><div class="na">No disponible</div></section>
