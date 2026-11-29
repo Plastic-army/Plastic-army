@@ -2272,8 +2272,9 @@
       return;
     }
     t.hp -= amount; t.lastHurtT = gameTime;
-    if (t === P) { dmgFlash = Math.min(1, dmgFlash + amount / 45); sfx('hurt'); }
+    if (t === P) { dmgFlash = Math.min(1, dmgFlash + amount / 45); sfx('hurt'); if (attacker && attacker !== P) dmgDir(attacker.pos.x, attacker.pos.z, amount); }
     else if (attacker === P) { hitmarker(head); sfx(head ? 'head' : 'hit'); }
+    if (t.remote && isHostNet() && attacker && attacker !== t) netTo(t, { t: 'hd', x: r2(attacker.pos.x), z: r2(attacker.pos.z), a: Math.round(amount) });
     if (t.isBot && attacker && attacker.alive) { t.alertFrom = attacker; t.alertT = 2.5; }
     if (t.hp <= 0) kill(t, attacker, how, head);
   }
@@ -2316,6 +2317,28 @@
   // ------------------------------------------------------------------
   const hud = { score: $('score'), hpfill: $('hpfill'), hptext: $('hptext'), wname: $('wname'), ammo: $('ammo'), nades: $('nades'), slots: $('slots'), msg: $('msg'), dmg: $('dmg'), cross: $('crosshair'), hit: $('hitmarker'), banner: $('banner'), feed: $('killfeed'), item: $('item'), shield: $('shieldfx'), storm: $('stormInfo'), stormfx: $('stormfx') };
   let dmgFlash = 0, hitT = 0, bannerT = 0, lastHudKey = '';
+  // Sensor de daño: una marca roja alrededor de la mira que apunta hacia donde te dispararon (y gira si te das vuelta)
+  const dmgDirs = [];
+  function dmgDir(x, z, amount) {
+    if (!Number.isFinite(x) || !Number.isFinite(z) || !P.alive) return;
+    let d = dmgDirs.find((o) => Math.hypot(o.x - x, o.z - z) < 3);
+    if (!d) {
+      if (dmgDirs.length >= 5) { const old = dmgDirs.shift(); old.el.remove(); }
+      const el = document.createElement('div'); el.className = 'dd'; el.innerHTML = '<i></i>';
+      $('dmgDirs').appendChild(el); d = { el, x, z, t: 0 }; dmgDirs.push(d);
+    }
+    d.x = x; d.z = z; d.t = 0; d.k = Math.min(1, 0.45 + (amount || 10) / 40);
+  }
+  function updateDmgDirs(dt) {
+    for (let i = dmgDirs.length - 1; i >= 0; i--) {
+      const d = dmgDirs[i]; d.t += dt;
+      if (d.t > 1.6 || state !== 'playing' || !P.alive) { d.el.remove(); dmgDirs.splice(i, 1); continue; }
+      const dx = d.x - P.pos.x, dz = d.z - P.pos.z;
+      const f = dx * Math.sin(P.yaw) + dz * Math.cos(P.yaw), r = dx * Math.cos(P.yaw) - dz * Math.sin(P.yaw);
+      d.el.style.transform = 'rotate(' + Math.atan2(r, f).toFixed(3) + 'rad)';
+      d.el.style.opacity = (d.k * Math.min(1, (1.6 - d.t) / 0.6)).toFixed(2);
+    }
+  }
   // marcador: los 4 equipos, o en la Batalla campal cuántos quedan y tus eliminaciones
   let scoreEls = [];
   function setupScoreHud() {
@@ -3072,7 +3095,7 @@
   }
   // Amigos del grupo en el lobby: cada uno es un soldadito de su color, parado al lado del tuyo con su nombre arriba
   const lobbyMates = new Map(); // casillero del grupo -> { mesh, label, key }
-  const MATE_SPOTS = [[-1.75, 0.35, 0.25], [1.75, 0.35, -0.25], [-3.4, 0.9, 0.45]]; // [x, atrás, giro]
+  const MATE_SPOTS = [[1.75, 0.35, -0.25], [-1.75, 0.35, 0.25], [3.4, 0.9, -0.45]]; // [x, atrás, giro]: el primero que se une va a tu derecha
   let lobbyCamD = 4.6, myLobbyLabel = null, myLobbyKey = '';
   function dropMate(slot) {
     const m = lobbyMates.get(slot); if (!m) return;
@@ -3354,6 +3377,8 @@
   if (cfg.pvp !== '2v2') cfg.pvp = '3';
   function showModePick() {
     document.querySelectorAll('.modeCard').forEach((b) => b.classList.toggle('sel', b.dataset.mode === cfg.mode));
+    $('armyImg').src = cfg.mode === 'ffa' ? 'img/mapa-' + cfg.map + '.jpg' : cfg.mode === 'pvp' ? 'img/modo-pvp.jpg' : 'img/modo-equipos.jpg';
+    $('armySub').textContent = cfg.mode === 'ffa' ? 'Batalla campal · ' + MAPS[cfg.map].name : cfg.mode === 'pvp' ? 'PvP · ' + (cfg.pvp === '2v2' ? '2 vs 2' : '1 vs 1 vs 1') : 'Por equipos · Jardín';
     document.querySelectorAll('.mapCard').forEach((b) => b.classList.toggle('sel', b.dataset.map === cfg.map));
     $('ffaImg').src = 'img/mapa-' + cfg.map + '.jpg';
     $('ffaSub').textContent = cfg.mode === 'ffa' ? MAPS[cfg.map].name + ' · ' + (cfg.squad === 'duo' ? 'Dúos' : 'Solo') : '50 jugadores · tormenta';
@@ -3363,10 +3388,18 @@
   }
   // En el grupo de un amigo, el modo lo elige el líder
   const modeLocked = () => net.on && !net.host;
-  $('modePick').addEventListener('click', (e) => {
-    const b = e.target.closest('.modeCard'); if (!b) return;
+  // Un solo botón "Modos Army": al apretarlo se abre la ventana con todos los modos y mapas
+  $('modePick').addEventListener('click', () => {
     initAudio(); sfx('swap');
     if (modeLocked()) { toast('👑 El modo lo elige el líder del grupo'); return; }
+    showModePick(); $('armyModes').classList.remove('hidden');
+  });
+  $('armyModes').addEventListener('click', (e) => {
+    if (e.target.id === 'armyBack' || e.target === $('armyModes')) { $('armyModes').classList.add('hidden'); return; }
+    const b = e.target.closest('.modeCard'); if (!b) return;
+    sfx('swap');
+    if (modeLocked()) { toast('👑 El modo lo elige el líder del grupo'); $('armyModes').classList.add('hidden'); return; }
+    $('armyModes').classList.add('hidden');
     if (b.dataset.mode === 'ffa') { showModePick(); $('mapPick').classList.remove('hidden'); return; }
     if (b.dataset.mode === 'pvp') { showModePick(); $('pvpPick').classList.remove('hidden'); return; }
     cfg.mode = 'teams'; saveCfg(); showModePick(); modeChanged();
@@ -3376,12 +3409,12 @@
     if (sq) { sfx('swap'); cfg.squad = sq.dataset.squad; saveCfg(); showModePick(); return; }
     const b = e.target.closest('.mapCard');
     if (b) { sfx('swap'); cfg.mode = 'ffa'; cfg.map = b.dataset.map; saveCfg(); showModePick(); $('mapPick').classList.add('hidden'); modeChanged(); return; }
-    if (e.target.id === 'mapBack' || e.target === $('mapPick')) $('mapPick').classList.add('hidden');
+    if (e.target.id === 'mapBack' || e.target === $('mapPick')) { $('mapPick').classList.add('hidden'); $('armyModes').classList.remove('hidden'); }
   });
   $('pvpPick').addEventListener('click', (e) => {
     const b = e.target.closest('#pvpKinds button');
     if (b) { sfx('swap'); cfg.mode = 'pvp'; cfg.pvp = b.dataset.pvp; saveCfg(); showModePick(); $('pvpPick').classList.add('hidden'); modeChanged(); return; }
-    if (e.target.id === 'pvpBack' || e.target === $('pvpPick')) $('pvpPick').classList.add('hidden');
+    if (e.target.id === 'pvpBack' || e.target === $('pvpPick')) { $('pvpPick').classList.add('hidden'); $('armyModes').classList.remove('hidden'); }
   });
   showModePick();
   // ------------------------------------------------------------------
@@ -4168,7 +4201,7 @@
     });
   }
   function showSearch() {
-    $('mapPick').classList.add('hidden'); $('pvpPick').classList.add('hidden');
+    $('mapPick').classList.add('hidden'); $('pvpPick').classList.add('hidden'); $('armyModes').classList.add('hidden');
     if (state === 'menu') $('search').classList.remove('hidden');
     clearInterval(searchIv); searchIv = setInterval(searchTick, 250);
     renderSearch();
@@ -4423,7 +4456,7 @@
     const me = num(d.me, -1) | 0;
     if (!ro[me]) return;
     initAudio();
-    ['mapPick', 'pvpPick', 'friends', 'profile', 'search'].forEach((id) => $(id).classList.add('hidden'));
+    ['mapPick', 'pvpPick', 'armyModes', 'friends', 'profile', 'search'].forEach((id) => $(id).classList.add('hidden'));
     if (!settingsUI.classList.contains('hidden')) closeSettings();
     document.body.classList.remove('account-open');
     clearInterval(FR.pollIv);
@@ -4590,6 +4623,7 @@
         refreshLobby(); renderFriends(); return;
       case 'pl': net.players = cleanPlayers(d.pl); refreshLobby(); renderSearch(); return;
       case 'pm': applyMode(d); return;
+      case 'hd': dmgDir(num(d.x, NaN), num(d.z, NaN), num(d.a, 10)); return;
       case 'sr': onSearchMsg(d); return;
       case 'sx': if (SR && !SR.host) stopSearch(); return;
       case 'ms': stopSearch(); onMatchStart(d); return;
@@ -4796,7 +4830,7 @@
     }
     flushBursts();
     // HUD con desvanecido
-    dmgFlash = Math.max(0, dmgFlash - dt * 1.6); hud.dmg.style.opacity = dmgFlash.toFixed(2);
+    dmgFlash = Math.max(0, dmgFlash - dt * 1.6); hud.dmg.style.opacity = dmgFlash.toFixed(2); updateDmgDirs(dt);
     if (hitT > 0) { hitT -= dt; if (hitT <= 0) hud.hit.classList.remove('show'); }
     if (bannerT > 0) { bannerT -= dt; if (bannerT <= 0) hud.banner.classList.remove('show'); }
     updateCamera(dt);

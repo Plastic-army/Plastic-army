@@ -79,6 +79,7 @@
       <div id="item" class="hidden"></div>
     </div>
     <div id="dmg"></div>
+    <div id="dmgDirs"></div>
     <div id="shieldfx"></div>
   </div>
 
@@ -124,14 +125,8 @@
     </div>
     <section id="tabInicio" class="tabpage">
       <button id="meChip" aria-label="Mi perfil"><span class="av" id="meAv">🧸</span><span class="who"><b id="meName">Soldadito</b><small id="meId">ID</small></span></button>
-      <div id="modePick">
-        <div class="mpTitle">ELEGIR MODO</div>
-        <div class="mpCards">
-          <button class="modeCard" data-mode="teams"><img src="img/modo-equipos.jpg" alt=""><span>Por equipos<small>Jardín · 4 equipos de 8</small></span></button>
-          <button class="modeCard" data-mode="ffa"><img id="ffaImg" src="img/mapa-plaza.jpg" alt=""><span>Batalla campal<small id="ffaSub">Todos contra todos</small></span></button>
-          <button class="modeCard" data-mode="pvp"><img src="img/modo-pvp.jpg" alt=""><span>PvP por rondas<small id="pvpSub">1 vs 1 vs 1 · por rondas</small></span></button>
-        </div>
-      </div>
+      <!-- Un solo botón: al apretarlo se abren todos los modos y mapas -->
+      <button id="modePick"><img id="armyImg" src="img/modo-equipos.jpg" alt=""><span><b>MODOS ARMY</b><small id="armySub">Por equipos · Jardín</small></span></button>
       <button id="play" class="start">INICIAR</button>
       <!-- Botones del grupo (tus amigos se ven parados al lado de tu soldadito) -->
       <div id="partyBar" class="hidden">
@@ -141,6 +136,20 @@
     </section>
     <section id="tabTienda" class="tabpage blue hidden"><div class="na">No disponible</div></section>
     <section id="tabMisiones" class="tabpage blue hidden"><div class="na">No disponible</div></section>
+  </div>
+
+  <!-- Modos Army: todos los modos y mapas -->
+  <div id="armyModes" class="overlay hidden">
+    <div class="panel">
+      <h2>Modos Army</h2>
+      <p class="sub">Elige a qué jugar. En Batalla campal después eliges el mapa.</p>
+      <div class="mpCards">
+          <button class="modeCard" data-mode="teams"><img src="img/modo-equipos.jpg" alt=""><span>Por equipos<small>Jardín · 4 equipos de 8</small></span></button>
+          <button class="modeCard" data-mode="ffa"><img id="ffaImg" src="img/mapa-plaza.jpg" alt=""><span>Batalla campal<small id="ffaSub">Todos contra todos</small></span></button>
+          <button class="modeCard" data-mode="pvp"><img src="img/modo-pvp.jpg" alt=""><span>PvP por rondas<small id="pvpSub">1 vs 1 vs 1 · por rondas</small></span></button>
+        </div>
+      <button id="armyBack" class="small">Volver</button>
+    </div>
   </div>
 
   <!-- Ventana para elegir el mapa de la Batalla campal -->
