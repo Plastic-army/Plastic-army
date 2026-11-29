@@ -268,17 +268,17 @@ body.playing #friendsBtn, body.settings-open #friendsBtn, body.account-open #fri
 @keyframes toastIn { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: none; } }
 
 /* ---------- Tu grupo (en el lobby) ---------- */
-#partyBar { position: absolute; right: max(14px, env(safe-area-inset-right)); top: calc(max(10px, env(safe-area-inset-top)) + 58px); background: rgba(20,20,40,.5); border: 3px solid rgba(255,255,255,.6); border-radius: 16px; padding: 6px 8px 8px; width: 220px; }
-#pbTitle { font-weight: 900; font-size: 14px; margin: 0 0 4px 2px; text-shadow: 0 2px 0 rgba(0,0,0,.3); }
+#partyBar { position: absolute; right: max(14px, env(safe-area-inset-right)); bottom: calc(max(20px, env(safe-area-inset-bottom)) + 4px); display: flex; align-items: center; gap: 8px; background: rgba(20,20,40,.45); border-radius: 999px; padding: 5px 6px 5px 12px; }
+#pbTitle { font-weight: 900; font-size: 14px; white-space: nowrap; text-shadow: 0 2px 0 rgba(0,0,0,.3); }
 #pbList { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 #pbList li { display: flex; align-items: center; gap: 6px; font-weight: 800; font-size: 14px; }
 #pbList li span:not(.av) { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #pbList .av { width: 28px; height: 28px; font-size: 16px; }
 #pbList i { font-style: normal; }
-.pbBtns { display: flex; gap: 4px; margin-top: 6px; }
-.pbBtns .onBtn { flex: 1; padding: 4px 4px; font-size: 12px; }
+.pbBtns { display: flex; gap: 4px; }
+.pbBtns .onBtn { padding: 5px 10px; font-size: 13px; }
 button.start.waiting { background: #adb5bd; box-shadow: 0 5px 0 #868e96; font-size: 20px; }
-@media (max-width: 640px), (max-height: 480px) { #partyBar { width: 170px; padding: 4px 6px 6px; top: calc(max(8px, env(safe-area-inset-top)) + 52px); } #pbList li { font-size: 12px; } #pbList .av { width: 22px; height: 22px; font-size: 13px; } }
+@media (max-width: 640px), (max-height: 480px) { #pbTitle { display: none; } .pbBtns .onBtn { padding: 4px 8px; font-size: 12px; } }
 
 /* ---------- Buscando partida ---------- */
 #search { z-index: 13; }
