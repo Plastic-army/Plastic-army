@@ -1578,6 +1578,7 @@
       master = actx.createGain(); master.gain.value = 0.45; master.connect(actx.destination);
       noiseBuf = actx.createBuffer(1, actx.sampleRate, actx.sampleRate);
       const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+      musicStart();
     } catch (e) { actx = null; }
   }
   function tone(type, f0, f1, dur, vol, delay = 0) {
@@ -1616,6 +1617,76 @@
     }
   }
   const volAt = (pos) => clamp(1 - V3.Distance(pos, camera.position) / 70, 0, 1) * 0.7;
+
+  // ------------------------------------------------------------------
+  // Música del menú: una marchita de juguete original, hecha con código
+  // (sin archivos). Suena solo en el menú; en la partida se apaga sola.
+  // En Navidad (20 nov al 6 ene) se suman cascabeles y campanitas.
+  // ------------------------------------------------------------------
+  const MUS = { bus: null, on: false, next: 0, step: 0, timer: 0 };
+  const MUS_BPM = 116, MUS_STEP = 60 / MUS_BPM / 2; // cada paso es una corchea
+  const MUS_XMAS = (() => { const d = new Date(), m = d.getMonth(), day = d.getDate(); return (m === 10 && day >= 20) || m === 11 || (m === 0 && day <= 6); })();
+  const _ = 0;
+  // Melodía (notas MIDI, 8 corcheas por compás, 0 = silencio). Parte A y parte B, 8 compases cada una.
+  const MUS_MEL = [
+    67,_,72,_,76,_,72,_,  81,_,77,_,72,_,69,_,  71,_,74,79,_,77,76,74,  76,_,72,_,67,_,_,_,
+    67,67,72,_,76,76,79,_, 81,_,79,77,76,_,74,_, 74,76,77,_,71,_,74,_,  72,_,67,_,72,_,_,_,
+    76,_,81,_,76,_,72,_,  77,_,81,_,77,_,72,_,  76,_,79,_,84,_,79,_,  74,_,71,_,67,_,_,_,
+    69,72,77,_,81,_,77,_, 79,76,72,_,76,_,79,_, 77,_,76,_,74,_,71,_,  72,_,76,_,72,_,_,_,
+  ];
+  // Acorde de cada compás: [bajo, notas del acorde]
+  const C_ = [48, [60, 64, 67]], F_ = [41, [60, 65, 69]], G_ = [43, [59, 62, 67]], G7 = [43, [59, 65, 67]], Am = [45, [60, 64, 69]];
+  const MUS_CH = [C_, F_, G_, C_, C_, F_, G7, C_, Am, F_, C_, G_, F_, C_, G7, C_];
+  const mfreq = (n) => 440 * Math.pow(2, (n - 69) / 12);
+  function mOsc(type, f, t, dur, vol, att = 0.005, dest = MUS.bus) {
+    const o = actx.createOscillator(), g = actx.createGain();
+    o.type = type; o.frequency.value = f;
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + att); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g); g.connect(dest); o.start(t); o.stop(t + dur + 0.02);
+  }
+  function mNoise(t, dur, ftype, freq, vol) {
+    const s = actx.createBufferSource(); s.buffer = noiseBuf;
+    const f = actx.createBiquadFilter(); f.type = ftype; f.frequency.value = freq;
+    const g = actx.createGain(); g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    s.connect(f); f.connect(g); g.connect(MUS.bus); s.start(t, Math.random() * 0.5); s.stop(t + dur + 0.02);
+  }
+  function musStep(i, t) {
+    const bar = Math.floor(i / 8) % 16, s = i % 8, ch = MUS_CH[bar], last = bar === 7 || bar === 15;
+    // Bombo y redoblante de marcha (con redoble al final de cada parte)
+    if (s === 0 || s === 4) { const o = actx.createOscillator(), g = actx.createGain(); o.frequency.setValueAtTime(130, t); o.frequency.exponentialRampToValueAtTime(45, t + 0.14); g.gain.setValueAtTime(0.32, t); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.16); o.connect(g); g.connect(MUS.bus); o.start(t); o.stop(t + 0.18); }
+    if (s === 2 || s === 6) mNoise(t, 0.09, 'bandpass', 2200, 0.16);
+    if (last && s >= 4) { mNoise(t, 0.05, 'bandpass', 2400, 0.09); mNoise(t + MUS_STEP / 2, 0.05, 'bandpass', 2400, 0.11); }
+    // Bajo "um-pa": tónica y quinta
+    if (s === 0) mOsc('triangle', mfreq(ch[0]), t, 0.3, 0.22);
+    if (s === 4) mOsc('triangle', mfreq(ch[0] + 7), t, 0.3, 0.2);
+    // Acordes cortitos, como de banda de juguete
+    if (s === 2 || s === 6) for (const n of ch[1]) mOsc('square', mfreq(n), t, 0.09, 0.018);
+    // Melodía de xilofón/glockenspiel
+    const n = MUS_MEL[(bar * 8) + s];
+    if (n) { mOsc('sine', mfreq(n), t, 0.45, 0.16); mOsc('sine', mfreq(n) * 4, t, 0.12, 0.03); }
+    // Navidad: cascabeles en cada corchea y campanita al empezar el compás
+    if (MUS_XMAS) {
+      mNoise(t, 0.05, 'highpass', 7000, s % 2 ? 0.05 : 0.08);
+      if (s === 0) { mOsc('triangle', mfreq(ch[1][2] + 24), t, 0.9, 0.045); mOsc('sine', mfreq(ch[1][2] + 24) * 2.76, t, 0.4, 0.012); }
+    }
+  }
+  function musWanted() { return state === 'menu' && !document.hidden ? clamp(+cfg.music, 0, 1) : 0; }
+  function musTick() {
+    if (!actx || !MUS.bus) return;
+    const want = musWanted(), now = actx.currentTime;
+    MUS.bus.gain.setTargetAtTime(want * 0.55, now, want > 0 ? 0.6 : 0.25);
+    if (want <= 0) { if (MUS.on && MUS.bus.gain.value < 0.002) MUS.on = false; if (!MUS.on) return; }
+    if (!MUS.on) { MUS.on = true; MUS.step = 0; MUS.next = now + 0.1; }
+    if (MUS.next < now - 0.5) MUS.next = now + 0.05; // el aparato estuvo dormido: seguir sin amontonar notas
+    while (MUS.next < now + 0.15) { musStep(MUS.step, MUS.next); MUS.step = (MUS.step + 1) % (16 * 8); MUS.next += MUS_STEP; }
+  }
+  function musicStart() {
+    if (!actx || MUS.bus) return;
+    MUS.bus = actx.createGain(); MUS.bus.gain.value = 0.0001; MUS.bus.connect(actx.destination);
+    MUS.timer = setInterval(musTick, 40);
+  }
+  // La primera vez que el jugador toca, hace clic o aprieta una tecla, arranca el sonido (los navegadores lo piden así)
+  for (const ev of ['pointerdown', 'touchstart', 'keydown']) window.addEventListener(ev, () => initAudio(), { capture: true, passive: true });
 
   // ------------------------------------------------------------------
   // Física sencilla: cajas alineadas (AABB)
@@ -2652,7 +2723,7 @@
   // Configuración del jugador (se guarda en este aparato)
   // ------------------------------------------------------------------
   const CFG_KEY = 'plasticArmy.settings.v1';
-  const CFG_DEFAULT = { sens: 1, cam: 'first', fire: 'auto', layout: {} };
+  const CFG_DEFAULT = { sens: 1, music: 0.6, cam: 'first', fire: 'auto', layout: {} };
   const cfg = (() => {
     try { return Object.assign({}, CFG_DEFAULT, JSON.parse(localStorage.getItem(CFG_KEY) || '{}')); } catch (e) { return Object.assign({}, CFG_DEFAULT); }
   })();
@@ -4138,6 +4209,9 @@
     cfg.sens = Math.round(clamp(+cfg.sens || 1, 0.2, 3) * 10) / 10;
     $('sensVal').textContent = cfg.sens.toFixed(1);
     $('sensRange').value = cfg.sens;
+    cfg.music = Math.round(clamp(isFinite(+cfg.music) ? +cfg.music : 0.6, 0, 1) * 20) / 20;
+    $('musicVal').textContent = cfg.music > 0 ? Math.round(cfg.music * 100) + '%' : '🔇';
+    $('musicRange').value = cfg.music;
     [...$('camChoices').children].forEach((b) => b.classList.toggle('sel', b.dataset.cam === cfg.cam));
     [...$('gfxChoices').children].forEach((b) => b.classList.toggle('sel', b.dataset.gfx === gfxLevel));
     [...$('fireChoices').children].forEach((b) => b.classList.toggle('sel', b.dataset.fire === cfg.fire));
@@ -4149,6 +4223,10 @@
   $('sensMinus').addEventListener('click', () => setSens(cfg.sens - 0.1));
   $('sensPlus').addEventListener('click', () => setSens(cfg.sens + 0.1));
   $('sensRange').addEventListener('input', (e) => setSens(+e.target.value));
+  const setMusic = (v) => { cfg.music = v; initAudio(); applySettings(); saveCfg(); };
+  $('musicMinus').addEventListener('click', () => setMusic(cfg.music - 0.05));
+  $('musicPlus').addEventListener('click', () => setMusic(cfg.music + 0.05));
+  $('musicRange').addEventListener('input', (e) => setMusic(+e.target.value));
   choose($('camChoices'), 'cam', (v) => { cfg.cam = v; applySettings(); saveCfg(); });
   choose($('gfxChoices'), 'gfx', (v) => { cfg.gfx = v; applyGraphics(v); applySettings(); saveCfg(); });
   choose($('fireChoices'), 'fire', (v) => { cfg.fire = v; applySettings(); saveCfg(); });
