@@ -4473,7 +4473,7 @@
 
   // --- La librería de conexión se baja recién cuando hace falta ---
   let peerLib = null;
-  function loadPeer() {
+  function loadPeerLib() {
     if (window.Peer) return Promise.resolve();
     return peerLib || (peerLib = new Promise((ok, fail) => {
       const sc = document.createElement('script'); sc.src = 'lib/peerjs.min.js';
@@ -4481,8 +4481,48 @@
       document.head.appendChild(sc);
     }));
   }
+  function loadPeer() { return Promise.all([loadPeerLib(), loadIce()]); }
+
+  // --- Servidores para conectar jugadores de casas/redes distintas (no solo el mismo WiFi) ---
+  // STUN: ayuda a cada jugador a saber su dirección de internet (gratis, sin cuenta).
+  // TURN: hace de "puente" cuando los routers o los datos móviles no dejan la conexión directa.
+  // Para un TURN confiable y gratis: crear cuenta en metered.ca (TURN Server) y pegar acá
+  // el nombre de la app (lo que va antes de .metered.live) y la API key.
+  const TURN_APP = '';
+  const TURN_KEY = '';
+  const ICE_BASE = [
+    { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
+    { urls: 'stun:stun.cloudflare.com:3478' },
+    // el puente gratis de PeerJS (de respaldo, a veces está lleno)
+    { urls: ['turn:eu-0.turn.peerjs.com:3478', 'turn:us-0.turn.peerjs.com:3478'], username: 'peerjs', credential: 'peerjsp' }
+  ];
+  let iceList = ICE_BASE, icePromise = null;
+  function loadIce() {
+    const app = new URLSearchParams(location.search).get('turnapp') || TURN_APP;
+    const key = new URLSearchParams(location.search).get('turnkey') || TURN_KEY;
+    if (!app || !key) return Promise.resolve();
+    if (icePromise) return icePromise;
+    const ck = 'pa-ice-' + app;
+    try { // guardado de la última vez (vale 12 horas) para conectar más rápido
+      const c = JSON.parse(localStorage.getItem(ck) || 'null');
+      if (c && Date.now() - c.t < 12 * 3600e3 && Array.isArray(c.l) && c.l.length) { iceList = c.l.concat(ICE_BASE); return (icePromise = Promise.resolve()); }
+    } catch (e) { /* sin guardado */ }
+    const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const to = setTimeout(() => ctl && ctl.abort(), 5000);
+    icePromise = fetch('https://' + app + '.metered.live/api/v1/turn/credentials?apiKey=' + encodeURIComponent(key), ctl ? { signal: ctl.signal } : {})
+      .then((r) => r.ok ? r.json() : Promise.reject(new Error('turn ' + r.status)))
+      .then((l) => {
+        if (Array.isArray(l) && l.length) {
+          iceList = l.concat(ICE_BASE);
+          try { localStorage.setItem(ck, JSON.stringify({ t: Date.now(), l })); } catch (e) { /* lleno */ }
+        }
+      })
+      .catch(() => { icePromise = null; }) // si falla, seguimos con los gratis de base
+      .finally(() => clearTimeout(to));
+    return icePromise;
+  }
   function peerOpts() {
-    const o = { debug: 0 };
+    const o = { debug: 0, config: { iceServers: iceList, sdpSemantics: 'unified-plan' } };
     const q = new URLSearchParams(location.search).get('peerserver'); // solo para pruebas con un servidor propio
     if (q) { const [host, port] = q.split(':'); Object.assign(o, { host, port: +port || 9000, path: '/', secure: false }); }
     return o;
