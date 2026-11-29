@@ -235,32 +235,82 @@ body.touch #minimap { bottom: max(10px, env(safe-area-inset-bottom)); width: 112
 .mapCard { width: calc((100% - 28px) / 3); max-width: 210px; }
 @media (max-height: 480px) { #mapPick .sub { display: none; } .squad button { padding: 3px 10px; font-size: 14px; } #mapPick .sub { font-size: 12px; margin-bottom: 2px; } #mapPick h2 { font-size: 24px; margin-bottom: 2px; } .mapCard b { font-size: 15px; padding-top: 3px; } .mapCard small { font-size: 10px; padding-bottom: 4px; } }
 
-/* ---------- PvP online: ventana de la sala ---------- */
-#online { z-index: 12; }
-#online .panel { max-width: 520px; }
+/* ---------- Botones y campos de las ventanas online ---------- */
 .onRow { display: flex; gap: 8px; justify-content: center; align-items: center; margin: 8px 0; flex-wrap: wrap; }
 .onRow label { font-weight: 800; }
-#online input { font: inherit; font-weight: 800; font-size: 18px; border: 3px solid #dee2e6; border-radius: 12px; padding: 6px 10px; color: #2b2d42; width: 200px; text-align: center; user-select: text; -webkit-user-select: text; touch-action: manipulation; }
-#online input:focus { border-color: #3a86ff; outline: none; }
-#online input.code { width: 150px; letter-spacing: 4px; text-transform: uppercase; }
 .onBtn { border: none; border-radius: 12px; background: #3a86ff; color: #fff; font: inherit; font-weight: 900; font-size: 17px; padding: 8px 16px; box-shadow: 0 4px 0 #2457b8; cursor: pointer; touch-action: manipulation; }
 .onBtn:active { transform: translateY(2px); box-shadow: 0 2px 0 #2457b8; }
-.onOr { font-weight: 700; color: #8d99ae; font-size: 14px; margin-top: 4px; }
-#onCodeBig { font-size: 46px; font-weight: 900; letter-spacing: 8px; color: #2b2d42; background: #fff3c4; border: 3px dashed #e0a800; border-radius: 14px; display: inline-block; padding: 2px 16px 2px 24px; user-select: text; -webkit-user-select: text; }
-#online #onLink { display: block; width: 100%; margin: 8px 0 0; font-size: 12px; font-weight: 700; color: #6c757d; border-width: 2px; }
-#onPlayers { list-style: none; padding: 0; margin: 10px 0 4px; display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
-#onPlayers li { border: 3px solid #dee2e6; border-radius: 12px; padding: 5px 10px; font-weight: 800; display: flex; align-items: center; gap: 6px; min-width: 120px; justify-content: center; }
-#onPlayers li i { width: 14px; height: 14px; border-radius: 50%; background: #dee2e6; display: inline-block; }
-#onPlayers li.empty { color: #adb5bd; border-style: dashed; font-weight: 700; }
-#onGo:disabled { opacity: .45; cursor: default; }
-#onMsg { min-height: 1.2em; margin: 8px 0 0; font-weight: 800; color: #2b9348; }
-#onMsg.bad { color: #d00000; }
+.onBtn.ok { background: #2fb344; box-shadow: 0 4px 0 #1f7a2e; }
+.onBtn.gray { background: #adb5bd; box-shadow: 0 4px 0 #868e96; }
+.onBtn.gray.sure { background: #ef233c; box-shadow: 0 4px 0 #a4161a; }
 body.pvp #bNade, body.pvp #bItem, body.pvp #nades { display: none !important; }
-@media (max-height: 480px) {
-  #online .sub { font-size: 12px; margin-bottom: 4px; } #online h2 { font-size: 24px; margin-bottom: 2px; }
-  #onCodeBig { font-size: 32px; } .onRow { margin: 4px 0; } #online input { font-size: 15px; padding: 4px 8px; }
-  #onPlayers { margin: 6px 0 2px; } #onPlayers li { padding: 3px 8px; min-width: 100px; font-size: 14px; }
+#friends input { font: inherit; font-weight: 800; font-size: 18px; border: 3px solid #dee2e6; border-radius: 12px; padding: 6px 10px; color: #2b2d42; width: 200px; text-align: center; letter-spacing: 1px; user-select: text; -webkit-user-select: text; touch-action: manipulation; }
+#friends input:focus { border-color: #3a86ff; outline: none; }
+
+/* ---------- Botón de amigos (personita con +) ---------- */
+#friendsBtn {
+  position: fixed; z-index: 15; top: max(10px, env(safe-area-inset-top)); right: calc(max(12px, env(safe-area-inset-right)) + 54px);
+  width: 44px; height: 44px; border-radius: 50%; border: 3px solid rgba(255,255,255,.8); background: rgba(20,20,40,.45);
+  color: #fff; padding: 0; cursor: pointer; touch-action: manipulation; display: flex; align-items: center; justify-content: center;
 }
+#friendsBtn svg { width: 26px; height: 26px; margin-left: -2px; }
+#friendsBtn:active { background: rgba(255,210,63,.7); }
+#frBadge { position: absolute; top: -6px; right: -6px; min-width: 20px; height: 20px; border-radius: 999px; background: #ef233c; color: #fff; font-size: 12px; line-height: 20px; border: 2px solid #fff; }
+body.playing #friendsBtn, body.settings-open #friendsBtn, body.account-open #friendsBtn, body.editing-layout #friendsBtn { display: none; }
+
+/* ---------- Avisos ---------- */
+#toasts { position: fixed; z-index: 40; top: max(62px, calc(env(safe-area-inset-top) + 56px)); left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; gap: 6px; align-items: center; width: min(92vw, 460px); pointer-events: none; }
+.toast { pointer-events: auto; display: flex; align-items: center; gap: 8px; background: rgba(255,255,255,.97); color: #2b2d42; border-radius: 14px; padding: 6px 8px 6px 12px; font-weight: 700; font-size: 14px; box-shadow: 0 5px 0 rgba(0,0,0,.15); animation: toastIn .25s ease-out; max-width: 100%; }
+.toast > span { flex: 1; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.toast .av { width: 28px; height: 28px; font-size: 16px; }
+.toast button { border: none; border-radius: 10px; background: #adb5bd; color: #fff; font: inherit; font-weight: 900; font-size: 13px; padding: 6px 10px; cursor: pointer; }
+.toast button.ok { background: #2fb344; }
+@keyframes toastIn { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: none; } }
+
+/* ---------- Tu grupo (en el lobby) ---------- */
+#partyBar { position: absolute; right: max(14px, env(safe-area-inset-right)); top: calc(max(10px, env(safe-area-inset-top)) + 58px); background: rgba(20,20,40,.5); border: 3px solid rgba(255,255,255,.6); border-radius: 16px; padding: 6px 8px 8px; width: 220px; }
+#pbTitle { font-weight: 900; font-size: 14px; margin: 0 0 4px 2px; text-shadow: 0 2px 0 rgba(0,0,0,.3); }
+#pbList { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+#pbList li { display: flex; align-items: center; gap: 6px; font-weight: 800; font-size: 14px; }
+#pbList li span:not(.av) { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#pbList .av { width: 28px; height: 28px; font-size: 16px; }
+#pbList i { font-style: normal; }
+.pbBtns { display: flex; gap: 4px; margin-top: 6px; }
+.pbBtns .onBtn { flex: 1; padding: 4px 4px; font-size: 12px; }
+button.start.waiting { background: #adb5bd; box-shadow: 0 5px 0 #868e96; font-size: 20px; }
+@media (max-width: 640px), (max-height: 480px) { #partyBar { width: 170px; padding: 4px 6px 6px; top: calc(max(8px, env(safe-area-inset-top)) + 52px); } #pbList li { font-size: 12px; } #pbList .av { width: 22px; height: 22px; font-size: 13px; } }
+
+/* ---------- Buscando partida ---------- */
+#search { z-index: 13; }
+#search .panel { max-width: 460px; }
+#search h2 { margin-bottom: 2px; }
+#sTime { font-size: 58px; font-weight: 900; color: #2b2d42; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.sBar { height: 14px; border-radius: 999px; background: #e9ecef; overflow: hidden; margin: 6px 20px; }
+.sBar i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #ffd23f, #ff9f1c); border-radius: 999px; transition: width .25s linear; }
+#sPlayers { list-style: none; padding: 0; margin: 8px 0 2px; display: flex; gap: 6px; justify-content: center; flex-wrap: wrap; }
+#sPlayers li { display: flex; align-items: center; gap: 5px; border: 3px solid #dee2e6; border-radius: 12px; padding: 3px 9px 3px 4px; font-weight: 800; font-size: 14px; }
+#sPlayers .av { width: 26px; height: 26px; font-size: 15px; }
+#sNote { min-height: 1.1em; color: #2b9348; font-weight: 700; }
+@media (max-height: 480px) { #sTime { font-size: 40px; } #search .sub { margin-bottom: 2px; } }
+
+/* ---------- Ventana de amigos ---------- */
+#friends { z-index: 14; }
+#friends .panel { max-width: 520px; }
+#friends h2 { margin-bottom: 4px; }
+.frMe { font-weight: 700; color: #555; display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; }
+.frMe b { letter-spacing: 1px; color: #2b2d42; user-select: text; -webkit-user-select: text; }
+#frMsg { min-height: 1.1em; margin: 4px 0; font-weight: 800; color: #3a86ff; font-size: 14px; }
+.frCard, .frList li { display: flex; align-items: center; gap: 8px; border: 3px solid #dee2e6; border-radius: 14px; padding: 5px 8px; text-align: left; }
+.frCard { border-color: #3a86ff; background: #eef4ff; margin: 4px 0; }
+.frList { list-style: none; padding: 0; margin: 0 0 8px; display: flex; flex-direction: column; gap: 6px; max-height: 34vh; overflow-y: auto; }
+.frList li.off { opacity: .7; }
+.frList li.empty { justify-content: center; color: #8d99ae; font-weight: 700; border-style: dashed; }
+.fn { flex: 1; min-width: 0; }
+.fn b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fn small { display: block; font-size: 12px; font-weight: 700; color: #6c757d; }
+.tagIn { font-size: 12px; font-weight: 800; color: #2b9348; }
+#frSent { margin: 0 0 4px; }
+@media (max-height: 480px) { #friends h2 { font-size: 22px; } .frList { max-height: 28vh; } #friends input { font-size: 15px; padding: 4px 8px; } }
 
 /* ---------- Cuenta y perfil ---------- */
 body.account-open #gear { display: none; }
