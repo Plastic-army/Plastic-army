@@ -2739,6 +2739,7 @@
   // ------------------------------------------------------------------
   const keys = {};
   let mouseDown = false, aimDown = false, locked = false, wantsLock = false;
+  let keyLookT = 0;
   let jumpPressed = false, touchFire = false, editingLayout = false;
   const SENS = 0.0022;
 
@@ -2746,7 +2747,7 @@
   // Configuración del jugador (se guarda en este aparato)
   // ------------------------------------------------------------------
   const CFG_KEY = 'plasticArmy.settings.v1';
-  const CFG_DEFAULT = { sens: 1, music: 0.6, cam: 'first', fire: 'auto', layout: {} };
+  const CFG_DEFAULT = { sens: 1, keySens: 1, music: 0.6, cam: 'first', fire: 'auto', layout: {} };
   const cfg = (() => {
     try { return Object.assign({}, CFG_DEFAULT, JSON.parse(localStorage.getItem(CFG_KEY) || '{}')); } catch (e) { return Object.assign({}, CFG_DEFAULT); }
   })();
@@ -2764,6 +2765,10 @@
     ['down', 'Atrás', ['KeyS', 'ArrowDown']],
     ['left', 'Izquierda', ['KeyA', 'ArrowLeft']],
     ['right', 'Derecha', ['KeyD', 'ArrowRight']],
+    ['lookL', 'Mirar a la izquierda', ['KeyJ', '']],
+    ['lookR', 'Mirar a la derecha', ['KeyL', '']],
+    ['lookU', 'Mirar arriba', ['KeyI', '']],
+    ['lookD', 'Mirar abajo', ['KeyK', '']],
     ['jump', 'Saltar', ['Space', '']],
     ['sprint', 'Correr', ['ShiftLeft', 'ShiftRight']],
     ['crouch', 'Agacharse', ['KeyC', '']],
@@ -2788,7 +2793,7 @@
   // Los botones se guardan como Pad0…Pad16 (orden estándar: A B X Y LB RB LT RT Select Start L3 R3 cruceta Home).
   const PAD_DEFAULT = { jump: 'Pad0', crouch: 'Pad1', reload: 'Pad2', next: 'Pad3', nade: 'Pad4', item: 'Pad5', aim: 'Pad6', fire: 'Pad7',
     sprint: 'Pad10', pause: 'Pad9', w1: 'Pad12', w2: 'Pad15', w3: 'Pad13', w4: 'Pad14' };
-  const PAD_ACTIONS = ACTIONS.filter(([id]) => !['up', 'down', 'left', 'right'].includes(id));
+  const PAD_ACTIONS = ACTIONS.filter(([id]) => !['up', 'down', 'left', 'right', 'lookL', 'lookR', 'lookU', 'lookD'].includes(id));
   if (!cfg.pad || typeof cfg.pad !== 'object') cfg.pad = {};
   const padOf = (id) => (typeof cfg.pad[id] === 'string' ? cfg.pad[id] : PAD_DEFAULT[id] || '');
   const pad = { btn: [], ax: [0, 0, 0, 0], name: '', on: false };
@@ -3192,6 +3197,16 @@
     if (held('down')) mz -= 1;
     if (held('right')) mx += 1;
     if (held('left')) mx -= 1;
+    // Girar la cámara con teclas (sirve cuando el panel táctil de la notebook se apaga al apretar teclas).
+    // Arranca despacito para apuntar fino y en un instante llega a toda velocidad.
+    const kx = (held('lookR') ? 1 : 0) - (held('lookL') ? 1 : 0), ky = (held('lookD') ? 1 : 0) - (held('lookU') ? 1 : 0);
+    if (kx || ky) {
+      keyLookT += dt;
+      const ramp = Math.min(1, 0.35 + keyLookT * 2.5);
+      const zoom = aimDown && curDef().zoom ? 0.4 : aimDown ? 0.75 : 1;
+      P.yaw += kx * 2.6 * cfg.keySens * ramp * zoom * dt;
+      P.pitch = clamp(P.pitch + ky * 1.7 * cfg.keySens * ramp * zoom * dt, -1.45, 1.45);
+    } else keyLookT = 0;
     if (pad.on) {
       // palanca izquierda: moverse · palanca derecha: apuntar (igual que el joystick de la pantalla)
       mx += pad.ax[0]; mz -= pad.ax[1];
@@ -4232,6 +4247,11 @@
     cfg.sens = Math.round(clamp(+cfg.sens || 1, 0.2, 3) * 10) / 10;
     $('sensVal').textContent = cfg.sens.toFixed(1);
     $('sensRange').value = cfg.sens;
+    cfg.keySens = Math.round(clamp(+cfg.keySens || 1, 0.2, 3) * 10) / 10;
+    $('keySensVal').textContent = cfg.keySens.toFixed(1);
+    $('keySensRange').value = cfg.keySens;
+    $('keySensHelp').textContent = 'Con ' + keysOf('lookL') + ' / ' + keysOf('lookR') + ' girás y con ' + keysOf('lookU') + ' / ' + keysOf('lookD') +
+      ' mirás arriba y abajo. Sirve si en la notebook el panel táctil no mueve la cámara mientras caminás.';
     cfg.music = Math.round(clamp(isFinite(+cfg.music) ? +cfg.music : 0.6, 0, 1) * 20) / 20;
     $('musicVal').textContent = cfg.music > 0 ? Math.round(cfg.music * 100) + '%' : '🔇';
     $('musicRange').value = cfg.music;
@@ -4246,6 +4266,10 @@
   $('sensMinus').addEventListener('click', () => setSens(cfg.sens - 0.1));
   $('sensPlus').addEventListener('click', () => setSens(cfg.sens + 0.1));
   $('sensRange').addEventListener('input', (e) => setSens(+e.target.value));
+  const setKeySens = (v) => { cfg.keySens = v; applySettings(); saveCfg(); };
+  $('keySensMinus').addEventListener('click', () => setKeySens(cfg.keySens - 0.1));
+  $('keySensPlus').addEventListener('click', () => setKeySens(cfg.keySens + 0.1));
+  $('keySensRange').addEventListener('input', (e) => setKeySens(+e.target.value));
   const setMusic = (v) => { cfg.music = v; initAudio(); applySettings(); saveCfg(); };
   $('musicMinus').addEventListener('click', () => setMusic(cfg.music - 0.05));
   $('musicPlus').addEventListener('click', () => setMusic(cfg.music + 0.05));
@@ -4302,7 +4326,7 @@
       return `<div class="keyRow"><span>${name}</span>` + [0, 1].map((i) =>
         `<button data-act="${id}" data-slot="${i}" class="${isWait('key', id, i) ? 'wait' : ''}${b[i] ? '' : ' empty'}">${isWait('key', id, i) ? 'Apretá…' : keyLabel(b[i])}</button>`).join('') + '</div>';
     }).join('');
-    $('pcHelp').textContent = keysOf('up') + ' / ' + keysOf('left') + ' / ' + keysOf('down') + ' / ' + keysOf('right') + ' moverse · Ratón apuntar · ' +
+    $('pcHelp').textContent = keysOf('up') + ' / ' + keysOf('left') + ' / ' + keysOf('down') + ' / ' + keysOf('right') + ' moverse · Ratón o ' + keysOf('lookL') + '/' + keysOf('lookR') + '/' + keysOf('lookU') + '/' + keysOf('lookD') + ' apuntar · ' +
       keysOf('fire') + ' disparar · ' + keysOf('aim') + ' mirilla · ' + keysOf('w1') + '/' + keysOf('w2') + '/' + keysOf('w3') + ', ' + keysOf('next') + ' o rueda cambiar arma · ' +
       keysOf('reload') + ' recargar · ' + keysOf('nade') + ' canica · ' + keysOf('item') + ' usar caja (escudo o mega granada) · ' + keysOf('jump') + ' saltar · ' +
       keysOf('sprint') + ' correr · ' + keysOf('crouch') + ' agacharse · Esc o ' + keysOf('pause') + ' pausa';
@@ -4326,7 +4350,7 @@
       }
     }
     const b = bindOf(id).slice(); b[slot] = code; cfg.keys[id] = b;
-    saveCfg(); paintKeys();
+    saveCfg(); paintKeys(); applySettings();
     $('keyNote').textContent = note || (code ? 'Listo: ' + keyLabel(code) + ' guardada.' : 'Casillero vacío.');
   }
   $('keyList').addEventListener('click', (e) => {
@@ -4360,7 +4384,7 @@
   });
   $('keyReset').addEventListener('click', () => {
     initAudio(); sfx('swap');
-    cfg.keys = {}; keyWait = null; saveCfg(); paintKeys();
+    cfg.keys = {}; keyWait = null; saveCfg(); paintKeys(); applySettings();
     $('keyNote').textContent = 'Volvieron las teclas de fábrica.';
   });
   $('padList').addEventListener('click', (e) => {
