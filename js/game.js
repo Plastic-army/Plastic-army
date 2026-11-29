@@ -3070,7 +3070,47 @@
     for (const s of soldiers) if (s !== P && s.alive) return s;
     return null;
   }
+  // Amigos del grupo en el lobby: cada uno es un soldadito de su color, parado al lado del tuyo con su nombre arriba
+  const lobbyMates = new Map(); // casillero del grupo -> { mesh, label, key }
+  const MATE_SPOTS = [[-1.75, 0.35, 0.25], [1.75, 0.35, -0.25], [-3.4, 0.9, 0.45]]; // [x, atrás, giro]
+  let lobbyCamD = 4.6, myLobbyLabel = null, myLobbyKey = '';
+  function dropMate(slot) {
+    const m = lobbyMates.get(slot); if (!m) return;
+    m.label.material.emissiveTexture.dispose(); m.label.material.dispose();
+    removeCaster(m.mesh); m.mesh.dispose(); lobbyMates.delete(slot);
+  }
+  function updateLobbyMates() {
+    const show = state === 'menu' && !photoCam;
+    const party = show && net.on && !net.stranger ? net.players.filter((p) => p.party && p.s !== net.slot).slice(0, MATE_SPOTS.length) : [];
+    for (const slot of [...lobbyMates.keys()]) if (!party.some((p) => p.s === slot)) dropMate(slot);
+    const st = LOBBY_STAGE;
+    party.forEach((p, i) => {
+      const key = p.n + '|' + p.c + '|' + (p.s === 0 ? 1 : 0);
+      let m = lobbyMates.get(p.s);
+      if (m && m.key !== key) { dropMate(p.s); m = null; }
+      const [dx, dz, ry] = MATE_SPOTS[i];
+      if (!m) {
+        const mesh = makeSoldierMesh('amigo', ACC_COLORS[colIdx(p.c)]);
+        const label = nameLabel((p.s === 0 ? '👑 ' : '') + p.n); label.parent = mesh; label.position.y = 2.15;
+        m = { mesh, label, key }; lobbyMates.set(p.s, m);
+        confetti(new V3(st.x + dx, st.y + 1.2, st.z + dz), 1); sfx('win');
+      }
+      m.mesh.setEnabled(true);
+      m.mesh.position.set(st.x + dx, st.y, st.z + dz);
+      m.mesh.rotation.set(0, LOBBY_YAW - 0.35 + ry + Math.sin(performance.now() / 900 + i) * 0.04, 0);
+      if (!m.gun) { m.gun = gunMesh(WEAPONS[i % 2].id); m.gun.parent = m.mesh; m.gun.position.set(0.09, 1.34, 0.42); m.gun.scaling.setAll(1.05); }
+    });
+    // tu nombre arriba de tu soldadito, cuando estás con amigos
+    const meKey = party.length && account ? (net.host ? '👑 ' : '') + account.name : '';
+    if (meKey !== myLobbyKey) {
+      if (myLobbyLabel) { myLobbyLabel.material.emissiveTexture.dispose(); myLobbyLabel.material.dispose(); myLobbyLabel.dispose(); myLobbyLabel = null; }
+      if (meKey && P.mesh) { myLobbyLabel = nameLabel(meKey); myLobbyLabel.parent = P.mesh; myLobbyLabel.position.y = 2.15; }
+      myLobbyKey = meKey;
+    }
+    if (myLobbyLabel) myLobbyLabel.setEnabled(show);
+  }
   function updateCamera(dt) {
+    updateLobbyMates();
     const mateCam = !P.alive && state !== 'menu' && specTarget();
     if (mateCam) { // mirás a tu compañero (o a otro jugador) mientras esperás
       const m = mateCam, head = new V3(m.pos.x, m.pos.y + 1.6, m.pos.z);
@@ -3088,10 +3128,12 @@
       return;
     }
     if (state === 'menu') {
-      // Lobby: tu soldadito quieto en el centro
-      const st = LOBBY_STAGE;
+      // Lobby: tu soldadito quieto en el centro (y tus amigos del grupo parados a los costados)
+      const st = LOBBY_STAGE, nm = lobbyMates.size;
+      const want = nm === 0 ? 4.6 : nm === 1 ? 6.2 : 8;
+      lobbyCamD += (want - lobbyCamD) * Math.min(1, 4 * dt);
       camera.rotationQuaternion = null; camera.fov = 0.8;
-      camera.position.set(st.x, st.y + 1.15, st.z - 4.6);
+      camera.position.set(st.x, st.y + 1.15 + (lobbyCamD - 4.6) * 0.08, st.z - lobbyCamD);
       camera.setTarget(new V3(st.x, st.y + 0.95, st.z));
       vms.forEach((v) => v.setEnabled(false));
       if (P.mesh) {
@@ -4657,10 +4699,7 @@
     const member = net.on && !net.host, party = net.on && !net.stranger ? net.players.filter((p) => p.party) : [];
     const show = party.length > 1 || member;
     $('partyBar').classList.toggle('hidden', !show);
-    if (show) {
-      $('pbList').innerHTML = party.map((p) => `<li title="${escName(p.n)}">${avHtml(p.a, p.c)}<span>${escName(p.n)}${p.s === net.slot ? ' (tú)' : ''}</span>${p.s === 0 ? '<i>👑</i>' : ''}</li>`).join('');
-      $('pbTitle').textContent = `👥 Tu grupo (${party.length}/${PARTY_MAX})`;
-    }
+    if (show) $('pbTitle').textContent = `👥 Grupo ${party.length}/${PARTY_MAX}`;
     $('play').textContent = member && !net.stranger ? 'ESPERANDO AL LÍDER…' : 'INICIAR';
     $('play').classList.toggle('waiting', member && !net.stranger);
     paintFriendsBadge();
