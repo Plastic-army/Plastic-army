@@ -129,6 +129,12 @@ button.small { display: block; margin: 8px auto 0; border: 2px solid #3a86ff; co
 #gear:active { background: rgba(255,210,63,.7); }
 body.settings-open #gear, body.editing-layout #gear { display: none; }
 #settings { z-index: 16; }
+#keyList { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 4px 14px; margin: 6px 0; text-align: left; }
+.keyRow { display: flex; align-items: center; gap: 6px; }
+.keyRow span { flex: 1; font-weight: 800; font-size: 14px; }
+.keyRow button { width: 92px; border: 3px solid #dee2e6; background: #fff; border-radius: 10px; padding: 4px 6px; font-weight: 800; font-size: 13px; color: #2b2d42; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.keyRow button.empty { color: #adb5bd; }
+.keyRow button.wait { border-color: #ffd23f; background: #fff6d6; animation: wiggle 1s ease-in-out infinite; }
 .stepper { display: flex; align-items: center; justify-content: center; gap: 10px; }
 .stepper button { width: 44px; height: 44px; border-radius: 50%; border: 3px solid #3a86ff; background: #fff; color: #3a86ff; font-size: 26px; font-weight: 900; line-height: 1; padding: 0; cursor: pointer; }
 .stepper input { width: 180px; max-width: 40vw; accent-color: #3a86ff; touch-action: pan-x; }

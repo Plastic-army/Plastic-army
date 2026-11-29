@@ -2079,7 +2079,7 @@
     else s.item = kind;
     if (s === P) {
       sfx('win');
-      showBanner(pw.icon + ' ' + pw.name.toUpperCase() + (kind === 'heal' ? '!' : touchMode ? ' · toca ⭐' : ' · tecla F'));
+      showBanner(pw.icon + ' ' + pw.name.toUpperCase() + (kind === 'heal' ? '!' : touchMode ? ' · toca ⭐' : ' · ' + keysOf('item')));
       updateHud(true);
     }
     addNote(s, (s === P ? 'agarraste ' : 'agarró ') + pw.icon + ' ' + pw.name);
@@ -2652,26 +2652,93 @@
   if (!cfg.layout || typeof cfg.layout !== 'object') cfg.layout = {};
   function saveCfg() { try { localStorage.setItem(CFG_KEY, JSON.stringify(cfg)); } catch (e) { /* sin guardado */ } }
 
+  // ------------------------------------------------------------------
+  // Teclas de la compu: cada acción tiene 2 lugares (principal y otra).
+  // Se guardan en este aparato (cfg.keys) y se pueden volver a las de fábrica.
+  // Los botones del ratón se guardan como Mouse0 (izq.), Mouse1 (rueda),
+  // Mouse2 (der.), Mouse3 (atrás) y Mouse4 (adelante).
+  // ------------------------------------------------------------------
+  const ACTIONS = [
+    ['up', 'Adelante', ['KeyW', 'ArrowUp']],
+    ['down', 'Atrás', ['KeyS', 'ArrowDown']],
+    ['left', 'Izquierda', ['KeyA', 'ArrowLeft']],
+    ['right', 'Derecha', ['KeyD', 'ArrowRight']],
+    ['jump', 'Saltar', ['Space', '']],
+    ['sprint', 'Correr', ['ShiftLeft', 'ShiftRight']],
+    ['crouch', 'Agacharse', ['KeyC', '']],
+    ['fire', 'Disparar', ['Mouse0', 'KeyE']],
+    ['aim', 'Mirilla', ['Mouse2', '']],
+    ['reload', 'Recargar', ['KeyR', '']],
+    ['nade', 'Tirar canica', ['KeyG', '']],
+    ['item', 'Usar caja', ['KeyF', '']],
+    ['next', 'Siguiente arma', ['KeyQ', '']],
+    ['w1', 'Arma 1', ['Digit1', '']],
+    ['w2', 'Arma 2', ['Digit2', '']],
+    ['w3', 'Arma 3', ['Digit3', '']],
+    ['w4', 'Arma 4', ['Digit4', '']],
+    ['pause', 'Pausa', ['KeyP', '']]
+  ];
+  const KEY_DEFAULT = Object.fromEntries(ACTIONS.map(([id, , d]) => [id, d]));
+  if (!cfg.keys || typeof cfg.keys !== 'object') cfg.keys = {};
+  const bindOf = (id) => { const b = cfg.keys[id]; return Array.isArray(b) && b.length === 2 ? b : KEY_DEFAULT[id]; };
+  const MOUSE_BIT = { Mouse0: 1, Mouse2: 2, Mouse1: 4, Mouse3: 8, Mouse4: 16 };
+  let mouseMask = 0;
+  const codeHeld = (c) => !!c && (c in MOUSE_BIT ? (mouseMask & MOUSE_BIT[c]) !== 0 : !!keys[c]);
+  const held = (id) => bindOf(id).some(codeHeld);
+  const actionOf = (code) => { for (const [id] of ACTIONS) if (bindOf(id).includes(code)) return id; return null; };
+  const KEY_NAMES = {
+    Mouse0: 'Clic izq.', Mouse1: 'Clic rueda', Mouse2: 'Clic der.', Mouse3: 'Ratón atrás', Mouse4: 'Ratón adelante',
+    Space: 'Espacio', ShiftLeft: 'Shift', ShiftRight: 'Shift der.', ControlLeft: 'Ctrl', ControlRight: 'Ctrl der.',
+    AltLeft: 'Alt', AltRight: 'Alt der.', Tab: 'Tab', Enter: 'Enter', Backspace: 'Borrar', CapsLock: 'Mayús',
+    ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→', Backquote: 'º', Minus: '\'', Equal: '¡',
+    BracketLeft: '`', BracketRight: '+', Semicolon: 'Ñ', Quote: '´', Backslash: 'ç', Comma: ',', Period: '.', Slash: '-',
+    IntlBackslash: '<', Insert: 'Insert', Delete: 'Supr', Home: 'Inicio', End: 'Fin', PageUp: 'RePág', PageDown: 'AvPág'
+  };
+  function keyLabel(c) {
+    if (!c) return '—';
+    if (KEY_NAMES[c]) return KEY_NAMES[c];
+    if (/^Key[A-Z]$/.test(c)) return c.slice(3);
+    if (/^Digit\d$/.test(c)) return c.slice(5);
+    if (/^Numpad/.test(c)) return 'Num ' + c.slice(6);
+    return c;
+  }
+  const keysOf = (id) => bindOf(id).filter(Boolean).map(keyLabel).join(' o ') || 'sin tecla';
+
+  // Acciones de un solo toque (apretar una vez): sirven para teclas y botones del ratón
+  function pressAction(id) {
+    if (id === 'jump') jumpPressed = true;
+    else if (id === 'reload') startReload();
+    else if (id === 'nade') playerNade();
+    else if (id === 'item') playerItem();
+    else if (id === 'next') switchWeapon((P.wi + 1) % P.weapons.length);
+    else if (id === 'w1' || id === 'w2' || id === 'w3' || id === 'w4') switchWeapon(+id[1] - 1);
+    else if (id === 'pause') pauseGame();
+  }
+  // disparo y mirilla se leen siempre de las teclas/botones que tengan puestos
+  const syncHeld = () => { mouseDown = held('fire'); aimDown = held('aim'); };
   addEventListener('keydown', (e) => {
     keys[e.code] = true;
     if (e.code === 'Escape' && editingLayout) { endLayoutEdit(); return; }
     if (e.code === 'Escape' && !settingsUI.classList.contains('hidden')) { closeSettings(); return; }
     if (state !== 'playing') return;
-    if (e.code === 'Space') { jumpPressed = true; e.preventDefault(); }
-    if (e.code === 'KeyE') e.preventDefault();
-    if (e.code === 'KeyR') startReload();
-    if (e.code === 'KeyG') playerNade();
-    if (e.code === 'KeyF') playerItem();
-    if (e.code === 'KeyQ') switchWeapon((P.wi + 1) % P.weapons.length);
-    const dn = ['Digit1', 'Digit2', 'Digit3', 'Digit4'].indexOf(e.code);
-    if (dn >= 0) switchWeapon(dn);
-    if (e.code === 'KeyP' || (e.code === 'Escape' && !locked)) pauseGame();
+    if (e.code === 'Escape') { if (!locked) pauseGame(); return; }
+    syncHeld();
+    const id = actionOf(e.code);
+    if (id) { e.preventDefault(); if (!e.repeat) pressAction(id); }
   });
-  addEventListener('keyup', (e) => { keys[e.code] = false; });
-  addEventListener('blur', () => { for (const k in keys) keys[k] = false; mouseDown = false; aimDown = false; });
+  addEventListener('keyup', (e) => { keys[e.code] = false; syncHeld(); });
+  addEventListener('blur', () => { for (const k in keys) keys[k] = false; mouseMask = 0; mouseDown = false; aimDown = false; });
   // Ratón: escuchamos pointer y mouse a la vez y leemos qué botones están apretados,
   // así un clic perdido (o apretar los dos botones juntos) no deja el disparo trabado.
-  const syncButtons = (e) => { mouseDown = (e.buttons & 1) !== 0; aimDown = (e.buttons & 2) !== 0; };
+  const syncButtons = (e) => {
+    const was = mouseMask;
+    mouseMask = e.buttons & 31;
+    if (state === 'playing') {
+      const fresh = mouseMask & ~was; // botones recién apretados
+      for (const c in MOUSE_BIT) if (fresh & MOUSE_BIT[c]) { const id = actionOf(c); if (id) pressAction(id); }
+    }
+    syncHeld();
+  };
   const onDown = (e) => {
     if (e.pointerType && e.pointerType !== 'mouse') return;
     if (performance.now() - lastTouchT < 1500 || (e.sourceCapabilities && e.sourceCapabilities.firesTouchEvents)) return;
@@ -2680,7 +2747,10 @@
     if (!locked && wantsLock) requestLock();
     syncButtons(e);
   };
-  const onUp = (e) => { if (!e.pointerType || e.pointerType === 'mouse') syncButtons(e); };
+  const onUp = (e) => {
+    if (!e.pointerType || e.pointerType === 'mouse') syncButtons(e);
+    if (state === 'playing' && (e.button === 3 || e.button === 4)) e.preventDefault(); // que los botones de costado no vayan "atrás" en el navegador
+  };
   canvas.addEventListener('pointerdown', onDown);
   canvas.addEventListener('mousedown', onDown);
   addEventListener('pointerup', onUp);
@@ -2871,10 +2941,10 @@
     const act = state === 'playing'; // online en pausa la partida sigue, pero tu soldadito se queda quieto
     let mx = 0, mz = 0;
     if (act) {
-    if (keys.KeyW || keys.ArrowUp) mz += 1;
-    if (keys.KeyS || keys.ArrowDown) mz -= 1;
-    if (keys.KeyD || keys.ArrowRight) mx += 1;
-    if (keys.KeyA || keys.ArrowLeft) mx -= 1;
+    if (held('up')) mz += 1;
+    if (held('down')) mz -= 1;
+    if (held('right')) mx += 1;
+    if (held('left')) mx -= 1;
     if (touchMode) {
       mx += sticks.L.x; mz -= sticks.L.y;
       // Joystick derecho: mientras lo mantienes inclinado la mira gira (más lejos del centro = más rápido)
@@ -2889,10 +2959,10 @@
     }
     }
     const len = Math.hypot(mx, mz); if (len > 1) { mx /= len; mz /= len; }
-    P.crouch = !!(keys.KeyC || P.crouchToggle);
+    P.crouch = !!(held('crouch') || P.crouchToggle);
     const wantH = P.crouch ? H_CROUCH : H;
     if (wantH > P.h) { const oh = P.h; P.h = wantH; if (collidesAny(P)) { P.h = oh; P.crouch = true; } } else P.h = wantH;
-    const sprint = act && (keys.ShiftLeft || keys.ShiftRight || (touchMode && Math.hypot(sticks.L.x, sticks.L.y) > 0.95 && mz > 0.7)) && !P.crouch && mz > 0;
+    const sprint = act && (held('sprint') || (touchMode && Math.hypot(sticks.L.x, sticks.L.y) > 0.95 && mz > 0.7)) && !P.crouch && mz > 0;
     const speed = P.cls.speed * (sprint ? 1.4 : 1) * (P.crouch ? 0.5 : 1) * (aimDown ? 0.6 : 1);
     const fx = Math.sin(P.yaw), fz = Math.cos(P.yaw);
     const tx = (fz * mx + fx * mz) * speed, tz = (-fx * mx + fz * mz) * speed;
@@ -2917,9 +2987,9 @@
     }
     // disparo
     const def = curDef();
-    // en la compu: clic izquierdo o la tecla E (sirve si el touchpad de la notebook
-    // se apaga mientras apretás WASD)
-    let firing = act && (mouseDown || (!touchMode && !!keys.KeyE));
+    // en la compu: las teclas/botones de "Disparar" (de fábrica clic izquierdo o E,
+    // la E sirve si el touchpad de la notebook se apaga mientras apretás WASD)
+    let firing = act && mouseDown;
     if (touchMode && act) {
       const onTarget = enemyInSights(def.range * 0.8);
       hud.cross.classList.toggle('on', onTarget);
@@ -3428,7 +3498,7 @@
   }
   function pauseGame() {
     if (state !== 'playing') return;
-    state = 'paused'; mouseDown = false; aimDown = false;
+    state = 'paused'; mouseDown = false; aimDown = false; mouseMask = 0;
     for (const k in keys) keys[k] = false;
     ui.pause.classList.remove('hidden'); ui.touch.classList.add('hidden');
     if (document.pointerLockElement) document.exitPointerLock();
@@ -3887,6 +3957,7 @@
     settingsUI.classList.remove('hidden'); document.body.classList.add('settings-open');
   }
   function closeSettings() {
+    if (keyWait) { keyWait = null; paintKeys(); }
     settingsUI.classList.add('hidden'); document.body.classList.remove('settings-open');
     if (settingsFromPlay && state === 'paused') { initAudio(); resume(); }
     settingsFromPlay = false;
@@ -3909,6 +3980,68 @@
   $('resetLayout').addEventListener('click', () => { resetLayout(); showBanner('Botones restablecidos'); });
   $('layoutReset').addEventListener('click', resetLayout);
   $('layoutDone').addEventListener('click', endLayoutEdit);
+
+  // Cambiar teclas (compu): tocas un casillero y apretás la tecla o el botón del ratón que quieras
+  let keyWait = null, eatClick = false;
+  function paintKeys() {
+    $('keyList').innerHTML = ACTIONS.map(([id, name]) => {
+      const b = bindOf(id);
+      return `<div class="keyRow"><span>${name}</span>` + [0, 1].map((i) =>
+        `<button data-act="${id}" data-slot="${i}" class="${keyWait && keyWait.id === id && keyWait.slot === i ? 'wait' : ''}${b[i] ? '' : ' empty'}">${keyWait && keyWait.id === id && keyWait.slot === i ? 'Apretá…' : keyLabel(b[i])}</button>`).join('') + '</div>';
+    }).join('');
+    $('pcHelp').textContent = keysOf('up') + ' / ' + keysOf('left') + ' / ' + keysOf('down') + ' / ' + keysOf('right') + ' moverse · Ratón apuntar · ' +
+      keysOf('fire') + ' disparar · ' + keysOf('aim') + ' mirilla · ' + keysOf('w1') + '/' + keysOf('w2') + '/' + keysOf('w3') + ', ' + keysOf('next') + ' o rueda cambiar arma · ' +
+      keysOf('reload') + ' recargar · ' + keysOf('nade') + ' canica · ' + keysOf('item') + ' usar caja (escudo o mega granada) · ' + keysOf('jump') + ' saltar · ' +
+      keysOf('sprint') + ' correr · ' + keysOf('crouch') + ' agacharse · Esc o ' + keysOf('pause') + ' pausa';
+    $('fireHelp').textContent = 'En la compu disparas con ' + keysOf('fire') + ' (también mientras te movés). Podés cambiarlo en "Teclas de la compu".';
+  }
+  function setKey(code) {
+    const { id, slot } = keyWait; keyWait = null;
+    let note = '';
+    if (code) {
+      // si esa tecla ya la usaba otra acción, se la sacamos para que no choquen
+      for (const [o, name] of ACTIONS) {
+        const b = bindOf(o).slice(), j = b.indexOf(code);
+        if (j >= 0 && !(o === id && j === slot)) { b[j] = ''; cfg.keys[o] = b; note = keyLabel(code) + ' estaba en "' + name + '": ahí quedó vacío.'; }
+      }
+    }
+    const b = bindOf(id).slice(); b[slot] = code; cfg.keys[id] = b;
+    saveCfg(); paintKeys();
+    $('keyNote').textContent = note || (code ? 'Listo: ' + keyLabel(code) + ' guardada.' : 'Casillero vacío.');
+  }
+  $('keyList').addEventListener('click', (e) => {
+    const btn = e.target.closest('button'); if (!btn) return;
+    if (eatClick) { eatClick = false; return; }
+    initAudio(); sfx('swap');
+    keyWait = { id: btn.dataset.act, slot: +btn.dataset.slot };
+    $('keyNote').textContent = 'Apretá una tecla o un botón del ratón. Esc cancela · Supr deja vacío.';
+    paintKeys();
+  });
+  addEventListener('keydown', (e) => {
+    if (!keyWait) return;
+    e.preventDefault(); e.stopImmediatePropagation();
+    if (e.code === 'Escape') { keyWait = null; paintKeys(); $('keyNote').textContent = 'Cancelado.'; return; }
+    setKey(e.code === 'Delete' || e.code === 'Backspace' ? '' : e.code);
+  }, true);
+  addEventListener('mousedown', (e) => {
+    if (!keyWait) return;
+    e.preventDefault(); e.stopImmediatePropagation();
+    eatClick = e.button === 0; // que este clic no vuelva a abrir el casillero
+    setKey('Mouse' + e.button);
+  }, true);
+  addEventListener('mouseup', (e) => { if (!settingsUI.classList.contains('hidden') && (e.button === 3 || e.button === 4)) e.preventDefault(); }, true);
+  $('keyToggle').addEventListener('click', () => {
+    initAudio(); sfx('swap');
+    const open = $('keyBox').classList.toggle('hidden') === false;
+    $('keyToggle').firstChild.textContent = open ? '⌨ Ocultar teclas' : '⌨ Cambiar teclas';
+    keyWait = null; $('keyNote').textContent = ''; paintKeys();
+  });
+  $('keyReset').addEventListener('click', () => {
+    initAudio(); sfx('swap');
+    cfg.keys = {}; keyWait = null; saveCfg(); paintKeys();
+    $('keyNote').textContent = 'Volvieron las teclas de fábrica.';
+  });
+  paintKeys();
   let drag = null;
   for (const id of MOVABLE) {
     const el = $(id);
