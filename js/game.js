@@ -14,6 +14,7 @@
   // Motor y escena
   // ------------------------------------------------------------------
   const canvas = $('game');
+  let specPick = null; // a quién elegiste mirar cuando te eliminan
   let touchMode = window.matchMedia('(pointer: coarse)').matches;
   const engine = new BABYLON.Engine(canvas, true, { stencil: false, preserveDrawingBuffer: false, powerPreference: 'high-performance' }, true);
   const scene = new BABYLON.Scene(engine);
@@ -1783,7 +1784,7 @@
   function respawn(s) {
     s.pos.copyFrom(spawnPoint(s.team)); s.vel.setAll(0);
     s.alive = true; s.hp = s.maxHp; s.spawnProt = mode === 'ffa' ? 3 : 1.5;
-    if (s === P) { P.deathT = 0; P.killer = null; P.fallSent = false; }
+    if (s === P) { P.deathT = 0; P.killer = null; P.fallSent = false; specPick = null; }
     s.yaw = Math.atan2(-s.pos.x, -s.pos.z); s.pitch = 0;
     if (s.remote) { if (s.tgt) s.tgt.copyFrom(s.pos); s.hasState = true; s.deadT = 0; }
     s.reloadT = 0; s.h = H; s.item = null; s.shieldT = 0; setShield(s, false);
@@ -2718,7 +2719,13 @@
   const keysOf = (id) => bindOf(id).filter(Boolean).map(keyLabel).join(' o ') || 'sin tecla';
 
   // Acciones de un solo toque (apretar una vez): sirven para teclas y botones del ratón
+  // Mirando a otro (ya te eliminaron): disparar, saltar o derecha = siguiente; mirilla o izquierda = anterior
+  const SPEC_NEXT = ['fire', 'jump', 'right', 'next', 'item', 'w2'], SPEC_PREV = ['aim', 'left', 'w4', 'nade'];
   function pressAction(id) {
+    if (id !== 'pause' && spectating()) {
+      if (SPEC_NEXT.includes(id)) specCycle(1); else if (SPEC_PREV.includes(id)) specCycle(-1);
+      return;
+    }
     if (id === 'jump') jumpPressed = true;
     else if (id === 'reload') startReload();
     else if (id === 'nade') playerNade();
@@ -2844,6 +2851,7 @@
     if (!dir) { navDir = ''; return; }
     if (dir !== navDir) { navDir = dir; navT = now + 380; padMove(dir); } else if (now >= navT) { navT = now + 140; padMove(dir); }
   }
+  let padSpecX = 0;
   function pollPad() {
     let gp = null;
     try { for (const g of (navigator.getGamepads ? navigator.getGamepads() : [])) if (g && g.connected) { gp = g; break; } } catch (e) { /* sin joystick */ }
@@ -2860,6 +2868,10 @@
       else if (state === 'paused' && padOf('pause') === code && settingsUI.classList.contains('hidden')) { initAudio(); resume(); }
       else if (i < 12 || i > 15) padMenuPress(i);
     }
+    // palanca izquierda hacia un costado: cambia a quién mirás
+    const sx = pad.ax[0] > 0.6 ? 1 : pad.ax[0] < -0.6 ? -1 : 0;
+    if (sx && sx !== padSpecX && spectating()) specCycle(sx);
+    padSpecX = sx;
     if (state !== 'playing' && !keyWait) padMenuNav(); else { navDir = ''; if (padFocus && state === 'playing') setPadFocus(null); }
     syncHeld();
   }
@@ -3421,14 +3433,53 @@
   const thirdPerson = () => cfg.cam === 'third' && state !== 'menu';
   const headPos = () => new V3(P.pos.x, P.pos.y + P.eyeH, P.pos.z);
   let photoCam = null; // solo para sacar fotos de los mapas
-  // A quién mira la cámara cuando te eliminaron: tu compañero, el que te eliminó o cualquiera que siga en pie
+  // A quién mira la cámara cuando te eliminaron: tu compañero, el que te eliminó o cualquiera que siga en pie.
+  // Con ◀ ▶ (o las teclas / el joystick) elegís a quién mirar; si se muere, pasa solo al siguiente.
+  function specList() {
+    if (mode === 'ffa') { const m = mateOf(P); if (m && m.alive && !P.spect) return [m]; if (!P.spect) return []; }
+    else if (mode !== 'pvp' || P.deathT > 1.6) return [];
+    const mine = [], rest = [];
+    for (const s of soldiers) if (s !== P && s.alive) (s.team === P.team ? mine : rest).push(s);
+    return mine.concat(rest); // primero los de tu equipo
+  }
   function specTarget() {
-    if (mode === 'ffa') { const m = mateOf(P); if (m && m.alive) return m; if (!P.spect) return null; }
-    else if (mode !== 'pvp' || P.deathT > 1.6) return null;
-    for (const s of soldiers) if (s !== P && s.alive && s.team === P.team) return s;
-    if (P.killer && P.killer.alive) return P.killer;
-    for (const s of soldiers) if (s !== P && s.alive) return s;
-    return null;
+    const list = specList();
+    if (!list.length) return null;
+    if (specPick && list.includes(specPick)) return specPick;
+    specPick = null;
+    if (mode === 'pvp' || P.spect) {
+      const mate = list.find((s) => s.team === P.team);
+      if (mate) return mate;
+      if (P.killer && list.includes(P.killer)) return P.killer;
+    }
+    return list[0];
+  }
+  function spectating() { return state === 'playing' && !P.alive && !!specTarget(); }
+  function specCycle(d) {
+    const list = specList();
+    if (list.length < 2) return;
+    const i = list.indexOf(specTarget());
+    specPick = list[(i + d + list.length) % list.length];
+    sfx('swap');
+  }
+  const specUI = { box: $('spect'), name: $('spectName'), arrows: $('spect').querySelectorAll('.sarrow'), key: '' };
+  function updateSpectUI(t) {
+    const on = !!t && state === 'playing';
+    document.body.classList.toggle('spect', on);
+    if (!on) { if (specUI.key) { specUI.box.classList.add('hidden'); specUI.key = ''; } return; }
+    const many = specList().length > 1;
+    const key = t.name + '|' + t.hex + '|' + many;
+    if (key === specUI.key) return;
+    specUI.key = key;
+    specUI.box.classList.remove('hidden');
+    specUI.name.textContent = t.name + (mode === 'ffa' && t === mateOf(P) ? ' (compañero)' : '');
+    specUI.name.style.color = t.hex || '#fff';
+    specUI.arrows.forEach((a) => a.classList.toggle('hidden', !many));
+  }
+  for (const a of specUI.arrows) {
+    const go = (e) => { e.preventDefault(); e.stopPropagation(); initAudio(); if (state === 'playing') specCycle(+a.dataset.d); };
+    a.addEventListener('touchstart', go, { passive: false });
+    a.addEventListener('click', go);
   }
   // Amigos del grupo en el lobby: cada uno es un soldadito de su color, parado al lado del tuyo con su nombre arriba
   const lobbyMates = new Map(); // casillero del grupo -> { mesh, label, key }
@@ -3472,6 +3523,7 @@
   function updateCamera(dt) {
     updateLobbyMates();
     const mateCam = !P.alive && state !== 'menu' && specTarget();
+    updateSpectUI(mateCam);
     if (mateCam) { // mirás a tu compañero (o a otro jugador) mientras esperás
       const m = mateCam, head = new V3(m.pos.x, m.pos.y + 1.6, m.pos.z);
       const off = new V3(-Math.sin(m.yaw) * 4.5, 1.6, -Math.cos(m.yaw) * 4.5);
