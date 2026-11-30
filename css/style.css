@@ -83,6 +83,9 @@ canvas#game { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 10
 #bPause { top: 10px; left: max(12px, env(safe-area-inset-left)); width: 44px; height: 44px; font-size: 14px; }
 #bJump { right: max(18px, env(safe-area-inset-right)); bottom: 110px; }
 #bCrouch { right: max(104px, calc(env(safe-area-inset-right) + 86px)); bottom: 100px; }
+#bLeanL, #bLeanR { width: 46px; height: 46px; font-size: 16px; bottom: 34px; }
+#bLeanL { right: max(162px, calc(env(safe-area-inset-right) + 144px)); }
+#bLeanR { right: max(108px, calc(env(safe-area-inset-right) + 90px)); }
 #bNade { right: max(22px, env(safe-area-inset-right)); bottom: 200px; color: #5ec8ff; font-size: 22px; }
 #bItem { right: max(100px, calc(env(safe-area-inset-right) + 82px)); bottom: 245px; font-size: 24px; border-color: #ffd23f; }
 #bItem.empty { opacity: .35; }
