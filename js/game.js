@@ -1607,6 +1607,8 @@
       case 'kill': [660, 880, 1320].forEach((f, i) => tone('triangle', f, f, 0.09, 0.15, i * 0.07)); break;
       case 'hurt': tone('square', 170, 70, 0.14, 0.12); break;
       case 'jump': tone('sine', 300, 620, 0.1, 0.05); break;
+      case 'slide': noise(0.45, 'lowpass', 900, 0.18); break;
+      case 'climb': noise(0.08, 'bandpass', 1200, 0.12); tone('sine', 240, 420, 0.18, 0.05, 0.05); break;
       case 'reload': noise(0.03, 'highpass', 3000, 0.15); noise(0.03, 'highpass', 2500, 0.15, 0.18); break;
       case 'empty': noise(0.02, 'highpass', 4000, 0.1); break;
       case 'throw': noise(0.18, 'bandpass', 900, 0.2); break;
@@ -1811,10 +1813,23 @@
   }
   function segSoldier(p, d, s, pad = 0) {
     const r = s.r + 0.05 + pad;
-    return segBox(p.x, p.y, p.z, d.x, d.y, d.z, s.pos.x - r, s.pos.y, s.pos.z - r, s.pos.x + r, s.pos.y + s.h + pad, s.pos.z + r);
+    const x = s.pos.x + (s.lox || 0), z = s.pos.z + (s.loz || 0); // asomado: el cuerpo se corre al costado
+    return segBox(p.x, p.y, p.z, d.x, d.y, d.z, x - r, s.pos.y, z - r, x + r, s.pos.y + s.h + pad, z + r);
   }
-  const eyeOf = (s) => new V3(s.pos.x, s.pos.y + (s.h - 0.25), s.pos.z);
-  const chestOf = (s) => new V3(s.pos.x, s.pos.y + s.h * 0.62, s.pos.z);
+  const eyeOf = (s) => new V3(s.pos.x + (s.lox || 0), s.pos.y + (s.h - 0.25), s.pos.z + (s.loz || 0));
+  const chestOf = (s) => new V3(s.pos.x + (s.lox || 0), s.pos.y + s.h * 0.62, s.pos.z + (s.loz || 0));
+  // Asomarse por una esquina: la cabeza y el pecho se corren hasta medio metro al costado (sin atravesar paredes).
+  // Sirve para el jugador y para los de online (los dibuja inclinados y les corre el lugar donde se les pega).
+  const LEAN_D = 0.5;
+  function updLean(s, dt) {
+    s.lean = (s.lean || 0) + ((s.leanDir || 0) - (s.lean || 0)) * Math.min(1, 10 * dt);
+    if (Math.abs(s.lean) < 0.01 || !s.alive) { s.lox = 0; s.loz = 0; return; }
+    const rx = Math.cos(s.yaw), rz = -Math.sin(s.yaw), sg = Math.sign(s.lean);
+    const eye = new V3(s.pos.x, s.pos.y + s.h - 0.25, s.pos.z), want = Math.abs(s.lean) * LEAN_D, reach = want + 0.25;
+    const free = segWorld(eye, new V3(rx * sg * reach, 0, rz * sg * reach)) * reach - 0.25;
+    const d = Math.max(0, Math.min(want, free)) * sg;
+    s.lox = rx * d; s.loz = rz * d;
+  }
   function canSee(a, b) { const d = b.subtract(a); return segWorld(a, d) >= 1; }
   function freeSpot(x, z) {
     const t = { pos: new V3(x, 0, z), r: 0.6, h: H };
@@ -2771,13 +2786,15 @@
     ['lookD', 'Mirar abajo', ['KeyK', '']],
     ['jump', 'Saltar', ['Space', '']],
     ['sprint', 'Correr', ['ShiftLeft', 'ShiftRight']],
-    ['crouch', 'Agacharse', ['KeyC', '']],
-    ['fire', 'Disparar', ['Mouse0', 'KeyE']],
+    ['crouch', 'Agacharse (corriendo: deslizarte)', ['KeyC', '']],
+    ['leanL', 'Asomarte a la izquierda', ['KeyQ', '']],
+    ['leanR', 'Asomarte a la derecha', ['KeyE', '']],
+    ['fire', 'Disparar', ['Mouse0', 'KeyV']],
     ['aim', 'Mirilla', ['Mouse2', '']],
     ['reload', 'Recargar', ['KeyR', '']],
     ['nade', 'Tirar canica', ['KeyG', '']],
     ['item', 'Usar caja', ['KeyF', '']],
-    ['next', 'Siguiente arma', ['KeyQ', '']],
+    ['next', 'Siguiente arma', ['KeyX', '']],
     ['w1', 'Arma 1', ['Digit1', '']],
     ['w2', 'Arma 2', ['Digit2', '']],
     ['w3', 'Arma 3', ['Digit3', '']],
@@ -2786,6 +2803,12 @@
   ];
   const KEY_DEFAULT = Object.fromEntries(ACTIONS.map(([id, , d]) => [id, d]));
   if (!cfg.keys || typeof cfg.keys !== 'object') cfg.keys = {};
+  // Asomarse es nuevo: si ya habías puesto Q o E en otra acción, esa tecla se queda donde la pusiste
+  for (const id of ['leanL', 'leanR']) {
+    if (cfg.keys[id]) continue;
+    const c = KEY_DEFAULT[id][0];
+    if (Object.entries(cfg.keys).some(([o, b]) => o !== id && Array.isArray(b) && b.includes(c))) cfg.keys[id] = ['', ''];
+  }
   const bindOf = (id) => { const b = cfg.keys[id]; return Array.isArray(b) && b.length === 2 ? b : KEY_DEFAULT[id]; };
   const MOUSE_BIT = { Mouse0: 1, Mouse2: 2, Mouse1: 4, Mouse3: 8, Mouse4: 16 };
   let mouseMask = 0;
@@ -3092,6 +3115,10 @@
   tbtn('bSwap', () => switchWeapon((P.wi + 1) % P.weapons.length));
   tbtn('bReload', () => startReload());
   tbtn('bCrouch', () => { P.crouchToggle = !P.crouchToggle; $('bCrouch').classList.toggle('on', P.crouchToggle); });
+  // Asomarse en el celular: tocás ◀ o ▶ para asomarte y otra vez para volver (tocar el otro te pasa de lado)
+  function setLeanTouch(v) { P.leanTouch = v; $('bLeanL').classList.toggle('on', v < 0); $('bLeanR').classList.toggle('on', v > 0); }
+  tbtn('bLeanL', () => setLeanTouch(P.leanTouch < 0 ? 0 : -1));
+  tbtn('bLeanR', () => setLeanTouch(P.leanTouch > 0 ? 0 : 1));
   tbtn('bPause', () => pauseGame());
   // Botón de disparo (modo manual): dispara mientras lo mantienes apretado
   const bFire = $('bFire');
@@ -3232,18 +3259,62 @@
     }
     }
     const len = Math.hypot(mx, mz); if (len > 1) { mx /= len; mz /= len; }
-    P.crouch = !!(held('crouch') || P.crouchToggle);
+    const fx = Math.sin(P.yaw), fz = Math.cos(P.yaw);
+    // Trepando una caja o un borde: unos instantes subís y pasás arriba (no se puede hacer otra cosa)
+    if (P.climb) {
+      const c = P.climb; c.t += dt;
+      const u = Math.min(1, c.t / c.dur), up = Math.min(1, u / 0.65), fwd = Math.max(0, (u - 0.45) / 0.55);
+      const e = (v) => v * v * (3 - 2 * v);
+      P.pos.set(c.fx + (c.tx - c.fx) * e(fwd), c.fy + (c.ty - c.fy) * e(up), c.fz + (c.tz - c.fz) * e(fwd));
+      P.vel.setAll(0); P.h = H_CROUCH; P.crouch = true; P.leanDir = 0; jumpPressed = false;
+      if (u >= 1) { P.climb = null; P.onGround = true; P.wasGround = true; P.vel.x = fx * 2; P.vel.z = fz * 2; }
+      updLean(P, dt);
+      updateHud();
+      return;
+    }
+    const crouchHeld = !!(held('crouch') || P.crouchToggle);
+    const crouchTap = crouchHeld && !P.crouchWas; P.crouchWas = crouchHeld;
+    // Deslizarse: si venís corriendo y te agachás, te tirás al piso y seguís de largo un ratito
+    if (crouchTap && act && P.sprinting && P.onGround && !P.slideT && gameTime > (P.slideReady || 0)) {
+      const sp = Math.hypot(P.vel.x, P.vel.z), dx = sp > 1 ? P.vel.x / sp : fx, dz = sp > 1 ? P.vel.z / sp : fz;
+      P.slideT = SLIDE_T; P.slideDx = dx; P.slideDz = dz; P.slideSp = Math.max(sp, P.cls.speed * 1.4) * 1.45;
+      P.slideByTouch = !!P.crouchToggle; P.slideReady = gameTime + SLIDE_T + 0.35; sfx('slide');
+    }
+    if (P.slideT > 0) {
+      P.slideT -= dt;
+      // se corta si chocás algo, si saltás o si te quedás sin piso (en el aire conservás el envión)
+      if (P.slideT <= 0 || P.blocked || !act || (!P.onGround && !P.wasGround) || jumpPressed) {
+        P.slideT = 0;
+        if (P.slideByTouch) { P.crouchToggle = false; $('bCrouch').classList.remove('on'); } // en el celular al terminar te parás solo
+      }
+    }
+    const sliding = P.slideT > 0;
+    P.crouch = sliding || crouchHeld;
     const wantH = P.crouch ? H_CROUCH : H;
     if (wantH > P.h) { const oh = P.h; P.h = wantH; if (collidesAny(P)) { P.h = oh; P.crouch = true; } } else P.h = wantH;
     const sprint = act && (held('sprint') || (touchMode && Math.hypot(sticks.L.x, sticks.L.y) > 0.95 && mz > 0.7)) && !P.crouch && mz > 0;
-    const speed = P.cls.speed * (sprint ? 1.4 : 1) * (P.crouch ? 0.5 : 1) * (aimDown ? 0.6 : 1);
-    const fx = Math.sin(P.yaw), fz = Math.cos(P.yaw);
+    P.sprinting = sprint;
+    // Asomarse (Q / E en la compu, ◀ ▶ en el celular): no se puede mientras corrés o te deslizás
+    const leanKeys = (held('leanR') ? 1 : 0) - (held('leanL') ? 1 : 0);
+    P.leanDir = act && !sprint && !sliding ? (leanKeys || P.leanTouch || 0) : 0;
+    updLean(P, dt);
+    const speed = P.cls.speed * (sprint ? 1.4 : 1) * (P.crouch ? 0.5 : 1) * (aimDown ? 0.6 : 1) * (Math.abs(P.lean) > 0.3 ? 0.7 : 1);
     const tx = (fz * mx + fx * mz) * speed, tz = (-fx * mx + fz * mz) * speed;
-    const k = Math.min(1, (P.onGround ? 14 : 2.5) * dt);
-    P.vel.x += (tx - P.vel.x) * k; P.vel.z += (tz - P.vel.z) * k;
-    if (jumpPressed && P.onGround && act) { P.vel.y = P.cls.jump * (P.crouch ? 0.8 : 1); sfx('jump'); }
+    if (sliding) {
+      // va frenando de a poco; podés corregir un poquito hacia los costados
+      const f = Math.sqrt(P.slideT / SLIDE_T), v = P.cls.speed * 0.5 + (P.slideSp - P.cls.speed * 0.5) * f;
+      const steer = mx * 0.25, sx = P.slideDx + fz * steer, sz = P.slideDz - fx * steer, sl = Math.hypot(sx, sz) || 1;
+      P.vel.x = sx / sl * v; P.vel.z = sz / sl * v;
+    } else {
+      const k = Math.min(1, (P.onGround ? 14 : 2.5) * dt);
+      P.vel.x += (tx - P.vel.x) * k; P.vel.z += (tz - P.vel.z) * k;
+    }
+    // Trepar: empujando hacia adelante contra una caja o un borde bajo, saltá (o llegá en el aire) y subís
+    if (act && mz > 0.3 && P.blocked && (jumpPressed || held('jump') || !P.onGround) && tryClimb(P, fx, fz)) { jumpPressed = false; updateHud(); return; }
+    if (jumpPressed && P.onGround && act) { P.vel.y = P.cls.jump * (P.crouch && !sliding ? 0.8 : 1); sfx('jump'); }
     jumpPressed = false;
     moveBody(P, dt);
+    if (P.onGround) P.groundY = P.pos.y;
     if (P.pos.y < -18) {
       if (isClient()) { if (!P.fallSent) { P.fallSent = true; netSendHost({ t: 'fall' }); } P.vel.setAll(0); P.pos.y = -18; } // online avisa al host
       else kill(P, null, 'fall');
@@ -3260,8 +3331,8 @@
     }
     // disparo
     const def = curDef();
-    // en la compu: las teclas/botones de "Disparar" (de fábrica clic izquierdo o E,
-    // la E sirve si el touchpad de la notebook se apaga mientras apretás WASD)
+    // en la compu: las teclas/botones de "Disparar" (de fábrica clic izquierdo o V,
+    // la V sirve si el touchpad de la notebook se apaga mientras apretás WASD)
     let firing = act && mouseDown;
     if (touchMode && act) {
       const onTarget = enemyInSights(def.range * 0.8);
@@ -3270,6 +3341,32 @@
     }
     if (firing) firePlayer();
     updateHud();
+  }
+
+  // ¿Hay algo para trepar adelante? Busca el borde de arriba (entre un poco más que un escalón y 1,7 m sobre tus pies)
+  // y que haya lugar para pararte (agachado) arriba. Si lo hay, arranca la subida.
+  const SLIDE_T = 0.75, CLIMB_MAX = 1.7, CLIMB_TOP = 2.1; // CLIMB_TOP: lo más alto sobre el piso de donde saltaste
+  function tryClimb(s, fx, fz) {
+    const px = s.pos.x + fx * (s.r + 0.45), pz = s.pos.z + fz * (s.r + 0.45);
+    let top = -Infinity;
+    for (const c of queryBox(px - 0.05, pz - 0.05, px + 0.05, pz + 0.05, qD)) {
+      if (px < c.min.x || px > c.max.x || pz < c.min.z || pz > c.max.z) continue;
+      if (c.max.y <= s.pos.y + 0.3 || c.max.y > s.pos.y + CLIMB_MAX || c.max.y > (s.groundY ?? s.pos.y) + CLIMB_TOP) continue;
+      if (c.min.y > s.pos.y + s.h) continue; // algo que está por arriba de tu cabeza no cuenta
+      top = Math.max(top, c.max.y);
+    }
+    if (top === -Infinity) return false;
+    const ty = top + 0.01;
+    // subir en el lugar (que no haya techo) y después que entres arriba
+    const t = { pos: new V3(s.pos.x, ty, s.pos.z), r: s.r, h: H_CROUCH };
+    if (collidesAny(t)) return false;
+    const ex = s.pos.x + fx * (s.r + 0.55), ez = s.pos.z + fz * (s.r + 0.55);
+    t.pos.set(ex, ty, ez);
+    if (collidesAny(t)) return false;
+    const rise = ty - s.pos.y;
+    s.climb = { t: 0, dur: 0.28 + rise * 0.18, fx: s.pos.x, fy: s.pos.y, fz: s.pos.z, tx: ex, ty, tz: ez };
+    s.slideT = 0; s.vel.setAll(0); sfx('climb');
+    return true;
   }
 
   // ------------------------------------------------------------------
@@ -3546,7 +3643,8 @@
   let camBack = 0;
   const LOBBY_STAGE = { x: 0, y: 0.05, z: 15 }, LOBBY_YAW = Math.PI + 0.35; // quieto, mirando a la cámara
   const thirdPerson = () => cfg.cam === 'third' && state !== 'menu';
-  const headPos = () => new V3(P.pos.x, P.pos.y + P.eyeH, P.pos.z);
+  const headPos = () => new V3(P.pos.x + (P.lox || 0), P.pos.y + P.eyeH, P.pos.z + (P.loz || 0));
+  let camRoll = 0;
   let photoCam = null; // solo para sacar fotos de los mapas
   // A quién mira la cámara cuando te eliminaron: tu compañero, el que te eliminó o cualquiera que siga en pie.
   // Con ◀ ▶ (o las teclas / el joystick) elegís a quién mirar; si se muere, pasa solo al siguiente.
@@ -3679,11 +3777,12 @@
       return;
     }
     camera.rotationQuaternion = null;
-    const targetEye = P.crouch ? P.h - 0.25 : EYE;
+    // deslizándote la vista baja un poco más; asomado, la cabeza baja apenas
+    const targetEye = (P.slideT > 0 ? P.h - 0.45 : P.crouch ? P.h - 0.25 : EYE) - Math.abs(P.lean || 0) * 0.08;
     P.eyeH += (targetEye - P.eyeH) * Math.min(1, 14 * dt);
     const sp = Math.hypot(P.vel.x, P.vel.z);
-    if (P.onGround && sp > 1) P.bobT += dt * sp * 1.5;
-    let ex = P.pos.x, ey = P.pos.y + P.eyeH + Math.sin(P.bobT * 2) * 0.035 * Math.min(1, sp / 6), ez = P.pos.z;
+    if (P.onGround && sp > 1 && !(P.slideT > 0)) P.bobT += dt * sp * 1.5;
+    let ex = P.pos.x + (P.lox || 0), ey = P.pos.y + P.eyeH + Math.sin(P.bobT * 2) * 0.035 * Math.min(1, sp / 6), ez = P.pos.z + (P.loz || 0);
     if (!P.alive && !thirdPerson()) ey = P.pos.y + 0.5;
     if (shake > 0) { ex += rand(-shake, shake) * 0.3; ey += rand(-shake, shake) * 0.3; shake = Math.max(0, shake - dt); }
     camBack = 0;
@@ -3697,14 +3796,16 @@
       camBack = off.length() * t;
     }
     camera.position.set(ex, ey, ez);
-    camera.rotation.set(P.pitch, P.yaw, P.alive || thirdPerson() ? 0 : 0.5);
+    // la cámara se inclina hacia el lado al que te asomás (y un poquito al deslizarte)
+    camRoll += ((thirdPerson() ? 0 : -(P.lean || 0) * 0.2) + (P.slideT > 0 && !thirdPerson() ? 0.06 : 0) - camRoll) * Math.min(1, 12 * dt);
+    camera.rotation.set(P.pitch, P.yaw, P.alive || thirdPerson() ? camRoll : 0.5);
     const def0 = curDef();
     if (thirdPerson()) ensureMyMesh();
     if (P.mesh) {
       P.mesh.setEnabled(thirdPerson() && (P.alive || P.deathT > 1.4));
       setSoldierGun(P, def0.id);
       P.mesh.position.copyFrom(P.pos);
-      P.mesh.rotation.set(P.alive ? 0 : -Math.min(1, (3 - P.deathT) / 0.35) * Math.PI / 2, P.yaw, 0);
+      P.mesh.rotation.set(P.alive ? 0 : -Math.min(1, (3 - P.deathT) / 0.35) * Math.PI / 2, P.yaw, P.alive ? -(P.lean || 0) * 0.22 : 0);
       P.mesh.scaling.y = P.h / H;
     }
     const def = curDef();
@@ -3779,7 +3880,7 @@
     P.place = null; P.outT = null; P.waiting = false; P.spect = false; clearTags(); stormInit();
     soldiers.forEach((s) => respawn(s));
     if (mode === 'pvp') roundStart(true);
-    P.wi = 0; P.crouchToggle = false; $('bCrouch').classList.remove('on');
+    P.wi = 0; P.crouchToggle = false; $('bCrouch').classList.remove('on'); setLeanTouch(0);
     hud.feed.innerHTML = '';
     resetBoxes();
     setupPickups();
@@ -4233,7 +4334,7 @@
   // ------------------------------------------------------------------
   // Menú de configuración (tuerca) y botones que se pueden mover
   // ------------------------------------------------------------------
-  const MOVABLE = ['bPause', 'bSwap', 'bReload', 'bNade', 'bItem', 'bCrouch', 'bJump', 'bFire'];
+  const MOVABLE = ['bPause', 'bSwap', 'bReload', 'bNade', 'bItem', 'bCrouch', 'bLeanL', 'bLeanR', 'bJump', 'bFire'];
   const settingsUI = $('settings');
   let settingsFromPlay = false;
   function applyLayout() {
@@ -4329,7 +4430,7 @@
     $('pcHelp').textContent = keysOf('up') + ' / ' + keysOf('left') + ' / ' + keysOf('down') + ' / ' + keysOf('right') + ' moverse · Ratón o ' + keysOf('lookL') + '/' + keysOf('lookR') + '/' + keysOf('lookU') + '/' + keysOf('lookD') + ' apuntar · ' +
       keysOf('fire') + ' disparar · ' + keysOf('aim') + ' mirilla · ' + keysOf('w1') + '/' + keysOf('w2') + '/' + keysOf('w3') + ', ' + keysOf('next') + ' o rueda cambiar arma · ' +
       keysOf('reload') + ' recargar · ' + keysOf('nade') + ' canica · ' + keysOf('item') + ' usar caja (escudo o mega granada) · ' + keysOf('jump') + ' saltar · ' +
-      keysOf('sprint') + ' correr · ' + keysOf('crouch') + ' agacharse · Esc o ' + keysOf('pause') + ' pausa';
+      keysOf('sprint') + ' correr · ' + keysOf('crouch') + ' agacharse (corriendo te deslizás) · ' + keysOf('leanL') + ' / ' + keysOf('leanR') + ' asomarte · saltá contra una caja para trepar · Esc o ' + keysOf('pause') + ' pausa';
     $('fireHelp').textContent = 'En la compu disparas con ' + keysOf('fire') + ' (también mientras te movés). Podés cambiarlo en "Teclas de la compu".';
   }
   function setKey(code) {
@@ -5155,6 +5256,7 @@
     if (!s.hasState || V3.DistanceSquared(s.pos, s.tgt) > 36) s.pos.copyFrom(s.tgt);
     s.hasState = true;
     s.yawT = num(d.y, s.yaw); s.pitch = clamp(num(d.pi), -1.5, 1.5); s.h = d.c ? H_CROUCH : H;
+    s.leanDir = clamp(num(d.l) | 0, -1, 1);
     s.wdef = gunAt(d.w);
   }
   const shotQ = [];
@@ -5334,7 +5436,7 @@
     respawn(P); P.pos.copyFrom(aV3(d.sp)); P.vel.setAll(0); P.yaw = Math.atan2(-P.pos.x, -P.pos.z);
     resetBoxes(); if (d.bx) onBox(d.bx);
     if (Array.isArray(d.pks)) d.pks.slice(0, 200).forEach(applyPk);
-    P.crouchToggle = false; $('bCrouch').classList.remove('on');
+    P.crouchToggle = false; $('bCrouch').classList.remove('on'); setLeanTouch(0);
     hud.feed.innerHTML = '';
     gameTime = 0; P.nextShot = 0; P.reloadT = 0; lastHudKey = ''; killerName = null; netLastHp = P.hp;
     $('pauseNote').textContent = 'Online la partida sigue mientras estás en pausa.'; $('pauseNote').classList.remove('hidden');
@@ -5357,6 +5459,7 @@
         if (!s.hasState || V3.DistanceSquared(s.pos, s.tgt) > 36) s.pos.copyFrom(s.tgt);
         s.hasState = true;
         s.yawT = num(a[o + 3]) / 100; s.pitch = num(a[o + 4]) / 100; s.h = f & 2 ? H_CROUCH : H;
+        s.leanDir = f & 8 ? -1 : f & 16 ? 1 : 0;
         const sh = !!(f & 4);
         if (sh !== s.shieldT > 0) { s.shieldT = sh ? 1 : 0; setShield(s, sh); }
         s.hp = num(a[o + 6]); s.wdef = gunAt(a[o + 7]);
@@ -5508,7 +5611,8 @@
       s.mesh.setEnabled(show);
       if (show) {
         s.mesh.position.copyFrom(s.pos);
-        s.mesh.rotation.set(s.alive ? 0 : -Math.PI / 2 * Math.min(1, (1.2 - s.deadT) / 0.3), s.yaw, 0);
+        updLean(s, dt);
+        s.mesh.rotation.set(s.alive ? 0 : -Math.PI / 2 * Math.min(1, (1.2 - s.deadT) / 0.3), s.yaw, s.alive ? -(s.lean || 0) * 0.22 : 0);
         s.mesh.scaling.y = s.h / H;
         setSoldierGun(s, (s.wdef || PISTOL).id);
       }
@@ -5554,12 +5658,12 @@
         for (const s of soldiers) {
           const p = s.remote ? s.tgt : s.pos;
           a.push(Math.round(p.x * 20), Math.round(p.y * 20), Math.round(p.z * 20), Math.round(s.yaw * 100), Math.round(s.pitch * 100),
-            (s.alive ? 1 : 0) | (s.h < H ? 2 : 0) | (s.shieldT > 0 ? 4 : 0), Math.ceil(Math.max(0, s.hp)), gunIdx(s === P ? curDef() : s.wdef || PISTOL));
+            (s.alive ? 1 : 0) | (s.h < H ? 2 : 0) | (s.shieldT > 0 ? 4 : 0) | (s.leanDir < 0 ? 8 : s.leanDir > 0 ? 16 : 0), Math.ceil(Math.max(0, s.hp)), gunIdx(s === P ? curDef() : s.wdef || PISTOL));
         }
         hostBroadcast({ t: 's', a, sh: shotQ.splice(0) });
       } else {
         net.sendT = 0.05;
-        netSendHost({ t: 'st', p: v3a(P.pos), y: r3(P.yaw), pi: r3(P.pitch), w: gunIdx(curDef()), c: P.crouch ? 1 : 0 });
+        netSendHost({ t: 'st', p: v3a(P.pos), y: r3(P.yaw), pi: r3(P.pitch), w: gunIdx(curDef()), c: P.crouch ? 1 : 0, l: P.leanDir || 0 });
       }
       net.pingT = 1;
     } else if (net.pingT <= 0) { net.pingT = 1; if (net.host) hostBroadcast({ t: 'pg' }); else netSendHost({ t: 'pg' }); }
