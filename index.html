@@ -462,6 +462,24 @@
         }
         requestAnimationFrame(tick);
       })();
+      // Voz grave que dice "dybau" cuando aparece el nombre con la pistolita. Usa el volumen de música de la tuerca (0 = callado).
+      // Si el navegador no deja sonar antes de tocar la pantalla, suena al primer toque/tecla mientras se ve el nombre.
+      (function () {
+        var vol = 0.6;
+        try { var c = JSON.parse(localStorage.getItem('plasticArmy.settings.v1') || '{}'); if (isFinite(+c.music)) vol = Math.max(0, Math.min(1, +c.music)); } catch (e) { /* nada */ }
+        if (!vol) return;
+        var voz = new Audio('audio/dybau.mp3'), sono = false, EVS = ['pointerdown', 'keydown', 'touchstart'];
+        voz.preload = 'auto'; voz.volume = Math.min(1, vol * 1.5);
+        function quitar() { EVS.forEach(function (ev) { window.removeEventListener(ev, decir, true); }); }
+        function decir() {
+          if (sono || studio.classList.contains('off')) return;
+          var p = voz.play();
+          if (p && p.then) p.then(function () { sono = true; quitar(); }).catch(function () { /* bloqueado: espera un toque */ });
+          else { sono = true; quitar(); }
+        }
+        EVS.forEach(function (ev) { window.addEventListener(ev, decir, true); });
+        setTimeout(decir, 550); // justo cuando entra la palabra
+      })();
       setTimeout(function () { studio.classList.add('off'); loading.classList.remove('off'); studioDone = true; loadingSince = performance.now(); }, 2300);
       window.__paReady = function () { ready = true; set(100); };
       function addScript(src, cb) { var s = document.createElement('script'); s.src = src; s.onload = cb; s.onerror = cb; document.body.appendChild(s); }
